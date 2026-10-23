@@ -7,6 +7,8 @@
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
+    <!-- minimal_home weather (Open-Meteo) only; nothing else in the launcher uses the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Needed since Android 10 to read the Wi-Fi network name for the network pill. Never requested at
@@ -94,6 +96,16 @@
             </intent-filter>
         </activity>
 
+        <!-- minimal_home's now-playing line: media sessions are shared only with an enabled notification listener. -->
+        <service
+            android:name=".NowPlayingListener"
+            android:exported="true"
+            android:label="@string/now_playing_access"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <activity
             android:name=".LauncherSettingsActivity"
             android:exported="false"
@@ -148,6 +160,21 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/home_key_service" />
         </service>
+
+        <!-- minimal_home's sleep timer: the service that may put the TV to sleep, and the alarms' receiver. -->
+        <service
+            android:name=".SleepService"
+            android:label="@string/sleep_service_name"
+            android:exported="true"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/sleep_service" />
+        </service>
+        <receiver android:name=".SleepTimer" android:exported="false" />
 
         <!-- The same clock, started by Home itself after home_idle_clock_minutes without input. -->
         <activity

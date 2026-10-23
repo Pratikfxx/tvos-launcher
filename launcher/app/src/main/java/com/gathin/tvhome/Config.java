@@ -198,6 +198,31 @@ final class Config {
     final Map<String, Set<String>> wallpaperMoods;
     /** Shape of the glow behind the focused app (config.xml, glow_style): {@link #GLOW_RADIAL} or {@link #GLOW_HORIZON}. */
     final String glowStyle;
+    /** A quiet Home (config.xml, minimal_home): the time alone, bare icons, no highlight, the dock and a More apps button. */
+    boolean minimalHome;
+    /** Packages put first in the More apps grid, in this order (config.xml, more_apps_first); the rest follow A to Z. */
+    List<String> moreAppsFirst = Collections.emptyList();
+    /** minimal_home dock: a white logo per app instead of its banner, "package=drawable:height" (config.xml, dock_logos). */
+    Map<String, String> dockLogos = Collections.emptyMap();
+    /** minimal_home dock: the glow colour per app, "package=#RRGGBB" (config.xml, dock_colors). */
+    Map<String, String> dockColors = Collections.emptyMap();
+    /** minimal_home dock: the line over the dock per app, "package=line|line" (config.xml, dock_taglines). */
+    Map<String, String> dockTaglines = Collections.emptyMap();
+    /** minimal_home: where the weather beside the clock is for (config.xml, weather_latitude and weather_longitude); empty is off. */
+    String weatherLatitude = "", weatherLongitude = "";
+    /** Previews only (a theme's "mood_preview": true): the mood deck keeps titles whose app is not installed, and
+     *  Home opens on it. For looking at the deck on an emulator. */
+    boolean moodPreview;
+    /** Previews only (a theme's "now_playing_preview": true): the now-playing card shows a sample track. */
+    boolean cardPreview;
+    /** Previews only (a theme's "discover_preview": true): Home opens on the Discover page. */
+    boolean discoverPreview;
+    /** minimal_home: teams or competitions whose live cricket shows under the clock (config.xml, cricket_follow). */
+    List<String> cricketFollow = Collections.emptyList();
+    /** minimal_home: the song playing on the TV under the clock (config.xml, now_playing). */
+    boolean nowPlaying;
+    /** minimal_home: the profile panel's name (config.xml, profile_name). */
+    String profileName = "";
 
     static final String GLOW_RADIAL = "radial", GLOW_HORIZON = "horizon";
     /** Show each rotating wallpaper's name from wallpapers/captions.txt (config.xml / theme wallpaper_captions). */
@@ -512,7 +537,7 @@ final class Config {
         Festival festival = json == null ? Festival.NONE : Festival.parse(string(json, "festival", ""),
                 string(json, "festival_until", ""), string(json, "greeting", ""), string(json, "accent_color", ""));
 
-        return new Config(dock, fillDock, hidden, libraryApps, liveTv, liveTvAction, liveTvInputId, packageMap(launchActions), packageMap(appLabels),
+        Config cfg = new Config(dock, fillDock, hidden, libraryApps, liveTv, liveTvAction, liveTvInputId, packageMap(launchActions), packageMap(appLabels),
                 packageMap(appBanners), panelService,
                 panelAction, panelExtra, coocaaSources, inputAction, inputUriScheme,
                 Math.max(1, columns), Math.max(0, rowsBelow), animations, advancedEffects,
@@ -521,6 +546,35 @@ final class Config {
                 wallpapers, rotationMinutes, wallpaperDim, dockOpacity, wallpaperOrder, applied,
                 festival, inputKeycodes, appKeys, stockHomeRedirect, json == null ? Collections.emptyList() : raceCalendar(json), cinematic, ambientGlow, appGlow, fadeRows,
                 Math.max(0, idleClockMinutes), keyFilter, dockGlass, glowStyle, wallpaperCaptions, handleViewInputs, tileMenu, dockEvenPadding, cinematicDots, cinematicWhiteFocus, wifiStatusColor, cinematicScrim, cinematicArt, wallpaperMoods, gamepadPassthrough);
+        cfg.minimalHome = res.getBoolean(R.bool.minimal_home);
+        cfg.moreAppsFirst = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.more_apps_first)));
+        List<String> logos = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.dock_logos)));
+        List<String> colors = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.dock_colors)));
+        List<String> taglines = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.dock_taglines)));
+        cfg.weatherLatitude = res.getString(R.string.weather_latitude).trim();
+        cfg.cricketFollow = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.cricket_follow)));
+        cfg.nowPlaying = res.getBoolean(R.bool.now_playing);
+        cfg.profileName = res.getString(R.string.profile_name).trim();
+        cfg.weatherLongitude = res.getString(R.string.weather_longitude).trim();
+        if (json != null) {
+            cfg.minimalHome = bool(json, "minimal_home", cfg.minimalHome);
+            cfg.moreAppsFirst = stringList(json, "more_apps_first", cfg.moreAppsFirst);
+            logos = stringList(json, "dock_logos", logos);
+            colors = stringList(json, "dock_colors", colors);
+            taglines = stringList(json, "dock_taglines", taglines);
+            cfg.moodPreview = bool(json, "mood_preview", false);
+            cfg.cardPreview = bool(json, "now_playing_preview", false);
+            cfg.discoverPreview = bool(json, "discover_preview", false);
+            cfg.cricketFollow = stringList(json, "cricket_follow", cfg.cricketFollow);
+            cfg.nowPlaying = bool(json, "now_playing", cfg.nowPlaying);
+            cfg.profileName = string(json, "profile_name", cfg.profileName).trim();
+            cfg.weatherLatitude = string(json, "weather_latitude", cfg.weatherLatitude).trim();
+            cfg.weatherLongitude = string(json, "weather_longitude", cfg.weatherLongitude).trim();
+        }
+        cfg.dockLogos = packageMap(logos);
+        cfg.dockColors = packageMap(colors);
+        cfg.dockTaglines = packageMap(taglines);
+        return cfg;
     }
 
     /**

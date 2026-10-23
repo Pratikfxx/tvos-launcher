@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Home screen helper: the sleep timer's "lock screen" action, and a look at remote keys (never screen
+     content) so a show the mood deck opened can be sent again once a profile picker in front of it is answered. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRequestFilterKeyEvents"
+    android:canRequestFilterKeyEvents="true"
+    android:description="@string/sleep_service_description" />

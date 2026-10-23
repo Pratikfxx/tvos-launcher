@@ -14,6 +14,7 @@ import android.graphics.Color;
 import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.provider.Settings;
@@ -59,6 +60,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         /** Hold OK on a tile: the activity shows the tile menu (move, remove from Home, app info). */
         void onTileLongPress(int position, View card);
         void onLibraryUp();
+        /** minimal_home: the mood deck section after the apps, or null for none. */
+        default View moodDeck(ViewGroup parent) { return null; }
     }
 
     static final class Entry {
@@ -74,6 +77,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         final String name;
         /** Ambient glow colour; 0 until sampled from the banner, or the card's accent from the start. */
         int ambient;
+        /** minimal_home: the banner's logo as a white cut-out, made once (AppAdapter.whiteMark). */
+        Drawable whiteMark;
+        boolean whiteMarkTried;
+        /** whiteMark came from the app's icon, not its banner. */
+        boolean iconMark;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
             this(APP, label, component, banner, icon, null, 0);
@@ -195,6 +203,14 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private final boolean animations;
     private final boolean advancedEffects;
     private final boolean showLibrary;
+    /** config minimal_home: dock logos, names under the focused tile, and more_apps_first leading the grid. */
+    private final boolean minimal;
+    /** minimal_home: packages that lead the grid under the dock, in this order (config.xml, more_apps_first). */
+    private final List<String> gridFirst;
+    /** minimal_home: white logos for dock apps, "drawable:height" per package (config.xml, dock_logos). */
+    private final Map<String, String> dockLogos;
+    /** minimal_home: glow colour per package (config.xml, dock_colors). */
+    private final Map<String, String> dockColors;
     /** Packages with a leanback entry at the last reload(): their tiles launch with the leanback category. */
     private Set<String> leanbackPackages = new HashSet<>();
     private final boolean showHomeSettings;
@@ -221,7 +237,11 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         this.animations = cfg.animations;
         this.advancedEffects = cfg.animations && cfg.advancedEffects;
         this.showHomeSettings = cfg.showHomeSettingsShortcut;
+        this.minimal = cfg.minimalHome;
         this.showLibrary = cfg.appLibrary;
+        this.gridFirst = minimal ? cfg.moreAppsFirst : Collections.emptyList();
+        this.dockLogos = cfg.dockLogos;
+        this.dockColors = cfg.dockColors;
         this.reducedMotion = cfg.reducedMotion;
         this.focusOvershoot = cfg.focusOvershoot;
         this.rowsBelowDock = cfg.rowsBelowDock;
@@ -305,6 +325,12 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             // Cards come right after the configured dock apps, before the alphabetical grid.
             boolean ca = a.kind == Entry.CARD, cb = b.kind == Entry.CARD;
             if (ca != cb) return ca ? -1 : 1;
+            int ga = gridFirst.indexOf(a.pkg), gb = gridFirst.indexOf(b.pkg);
+            if (ga >= 0 || gb >= 0) {
+                if (ga < 0) return 1;
+                if (gb < 0) return -1;
+                return Integer.compare(ga, gb);
+            }
             return a.label.compareToIgnoreCase(b.label);
         });
         // Retain the optional Default-home tile until dependent tile-ordering work is merged.
@@ -368,6 +394,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     @NonNull
     @Override
     public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        if (viewType == 2) {
+            View deck = listener.moodDeck(parent);
+            return new RecyclerView.ViewHolder(deck != null ? deck : new View(ctx)) { };
+        }
         if (viewType == 1) {
             View row = LayoutInflater.from(ctx).inflate(R.layout.row_app_library, parent, false);
             View button = row.findViewById(R.id.btnLibrary);
@@ -402,12 +432,14 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             v.setPadding(v.getPaddingLeft(), pad, v.getPaddingRight(), pad);
         }
         name.setLayoutParams(nameLp);
-        return new Holder(v, listener, animations, advancedEffects, reducedMotion, restNameAlpha, focusOvershoot);
+        Holder made = new Holder(v, listener, animations, advancedEffects, reducedMotion, restNameAlpha, focusOvershoot);
+        made.prominent = minimal;
+        return made;
     }
 
     @Override
     public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
-        if (isLibraryAt(position)) return;
+        if (isLibraryAt(position) || isDeckAt(position)) return;
         Holder h = (Holder) holder;
         Entry e = items.get(position);
         if (e.kind == Entry.EMPTY) {
@@ -425,9 +457,10 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         h.card.setFocusable(true);
         h.name.setText(e.name);
         // The dock has no labels, unless always_show_names asks for them (DockDecoration then makes room in the band).
-        h.name.setVisibility(dockRow && position < dockSize && restNameAlpha == 0f ? View.INVISIBLE : View.VISIBLE);
+        h.name.setVisibility(dockRow && position < dockSize && restNameAlpha == 0f && !minimal ? View.INVISIBLE : View.VISIBLE);
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : restNameAlpha);
+        h.banner.setAlpha(minimal && !focused ? Holder.REST_ALPHA : 1f);
         h.card.setScaleX(focused && animations ? focusScale() : 1f);
         h.card.setScaleY(focused && animations ? focusScale() : 1f);
         h.card.setTranslationY(focused && advancedEffects ? -4f * ctx.getResources().getDisplayMetrics().density : 0f);
@@ -450,6 +483,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             h.label.setText(e.label);
             h.label.setVisibility(View.VISIBLE);
         }
+        if (minimal) bindLogo(h, e, dockLogos.get(e.pkg));
         h.card.setOnClickListener(v -> launch(e));
         h.card.setOnLongClickListener(v -> {
             if (tileMenu) {
@@ -465,6 +499,155 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
             }
             return true;
         });
+    }
+
+    /**
+     * minimal_home: a dock app with a logo shows it white and floating, with no card behind it and no rounded clip,
+     * at its share of the tile's height ("logo_netflix:0.6"). Anything else keeps the ordinary tile.
+     */
+    private void bindLogo(Holder h, Entry e, String spec) {
+        Drawable logo = null;
+        float height = 0.6f;
+        if (spec == null && e.kind == Entry.APP) {
+            // Every other app: its own banner (or icon) as a white cut-out, so the grid matches the dock.
+            if (!e.whiteMarkTried) {
+                e.whiteMarkTried = true;
+                e.whiteMark = whiteMark(ctx, e.banner != null ? e.banner : e.icon);
+                if (e.whiteMark == null && e.banner != null) {
+                    // The banner gave no clean mark: the app's icon, smaller, often does.
+                    try {
+                        e.whiteMark = whiteMark(ctx, ctx.getPackageManager().getApplicationIcon(e.pkg));
+                        e.iconMark = e.whiteMark != null;
+                    } catch (PackageManager.NameNotFoundException ignored) {
+                    }
+                }
+            }
+            logo = e.whiteMark;
+            height = e.banner != null && !e.iconMark ? 0.62f : 0.5f;
+        }
+        if (spec != null) {
+            int colon = spec.indexOf(':');
+            logo = bundledDrawable(colon < 0 ? spec : spec.substring(0, colon));
+            if (colon > 0) {
+                try {
+                    height = Math.max(0.1f, Math.min(1f, Float.parseFloat(spec.substring(colon + 1))));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        if (logo == null) {
+            h.banner.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            h.banner.setPadding(0, 0, 0, 0);
+            h.card.setClipToOutline(true);
+            return;
+        }
+        // The selected logo sits on frosted glass: a pale translucent tile with a light rim, faded in on focus.
+        h.card.setBackground(h.frost());
+        h.frost().setAlpha(h.card.isFocused() ? 255 : 0);
+        h.card.setClipToOutline(false);
+        h.card.setDefaultFocusHighlightEnabled(false);
+        h.banner.setImageDrawable(logo);
+        h.banner.setVisibility(View.VISIBLE);
+        h.icon.setVisibility(View.GONE);
+        h.label.setVisibility(View.GONE);
+        h.banner.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        int tileH = h.card.getLayoutParams().height;
+        int pad = Math.round(tileH * (1f - height) / 2f);
+        h.banner.setPadding(0, pad, 0, pad);
+    }
+
+    /**
+     * The logo in a banner as white on transparent. The banner's border gives its background. On a light
+     * background a pixel's colour distance from it becomes the white's opacity; on a dark or coloured one its
+     * brightness above the background does, which keeps lettering inside coloured shapes (the "Jio" in its red
+     * circle). A banner with a see-through background keeps its own alpha. The result is lifted so the logo's
+     * brightest parts are full white, anything under about half strength is dropped as background, and it is trimmed
+     * to the logo so FIT_CENTER sizes the mark itself.
+     */
+    static Drawable whiteMark(Context ctx, Drawable art) {
+        if (art == null) return null;
+        int w = 480, h = art.getIntrinsicHeight() > 0 && art.getIntrinsicWidth() > 0
+                ? Math.max(1, Math.round(480f * art.getIntrinsicHeight() / art.getIntrinsicWidth())) : 270;
+        Drawable d = art.getConstantState() != null ? art.getConstantState().newDrawable().mutate() : art;
+        Bitmap src = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        d.setBounds(0, 0, w, h);
+        d.draw(new Canvas(src));
+        int[] px = new int[w * h];
+        src.getPixels(px, 0, w, 0, 0, w, h);
+        src.recycle();
+        long r = 0, g = 0, b = 0, a = 0;
+        int n = 0;
+        for (int i = 0; i < px.length; i++) {
+            int x = i % w, y = i / w;
+            if (x > 1 && x < w - 2 && y > 1 && y < h - 2) continue;
+            int p = px[i];
+            r += (p >> 16) & 0xFF; g += (p >> 8) & 0xFF; b += p & 0xFF; a += p >>> 24; n++;
+        }
+        float br = r / (float) n, bg = g / (float) n, bb = b / (float) n;
+        float bl = 0.2126f * br + 0.7152f * bg + 0.0722f * bb;
+        boolean clearBack = a / n < 96;
+        float[] alpha = new float[px.length];
+        int[] histogram = new int[101];
+        int counted = 0;
+        for (int i = 0; i < px.length; i++) {
+            int p = px[i];
+            float pa = (p >>> 24) / 255f, value;
+            int pr = (p >> 16) & 0xFF, pg = (p >> 8) & 0xFF, pb = p & 0xFF;
+            if (clearBack) {
+                value = 1f;
+            } else if (bl > 170f) {
+                float dr = pr - br, dg = pg - bg, db = pb - bb;
+                value = ((float) Math.sqrt(dr * dr + dg * dg + db * db) - 40f) / 80f;
+            } else {
+                float l = 0.2126f * pr + 0.7152f * pg + 0.0722f * pb;
+                value = (l - bl - 22f) / Math.max(40f, 200f - bl);
+            }
+            alpha[i] = Math.max(0f, Math.min(1f, value)) * pa;
+            if (alpha[i] > 0.05f) {
+                histogram[Math.round(alpha[i] * 100)]++;
+                counted++;
+            }
+        }
+        if (counted == 0) return null;
+        // The 97th percentile of the logo's opacity becomes full white.
+        int seen = 0, cut = Math.round(counted * 0.97f);
+        float peak = 1f;
+        for (int v = 0; v <= 100; v++) {
+            seen += histogram[v];
+            if (seen >= cut) { peak = Math.max(0.2f, v / 100f); break; }
+        }
+        int minX = w, minY = h, maxX = -1, maxY = -1;
+        for (int i = 0; i < px.length; i++) {
+            // Below about half strength is background (a gradient, a glow), not logo: cut it, so no soft smudge
+            // of a banner's backdrop survives; the logo's own edges keep a short ramp.
+            float v = Math.min(1f, alpha[i] / peak);
+            v = Math.max(0f, Math.min(1f, (v - 0.45f) / 0.3f));
+            int out = Math.round(v * 255);
+            px[i] = out < 12 ? 0 : (out << 24) | 0xFFFFFF;
+            if (out >= 40) {
+                int x = i % w, y = i / w;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+            }
+        }
+        if (maxX < minX || maxY < minY) return null;
+        // A solid slab is a banner of two flat colours read as one block, not a logo: no mark (the icon is tried).
+        long solid = 0, box = (long) (maxX - minX + 1) * (maxY - minY + 1);
+        for (int y = minY; y <= maxY; y++) for (int x = minX; x <= maxX; x++) if ((px[y * w + x] >>> 24) > 230) solid++;
+        if (solid > box * 0.6) return null;
+        int pad = 2;
+        minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad);
+        maxX = Math.min(w - 1, maxX + pad); maxY = Math.min(h - 1, maxY + pad);
+        Bitmap mark = Bitmap.createBitmap(px, minY * w + minX, w, maxX - minX + 1, maxY - minY + 1, Bitmap.Config.ARGB_8888);
+        return new BitmapDrawable(ctx.getResources(), mark);
+    }
+
+    /** Any drawable bundled with the launcher by name, or null. */
+    private Drawable bundledDrawable(String name) {
+        int id = ctx.getResources().getIdentifier(name, "drawable", ctx.getPackageName());
+        return id != 0 ? ctx.getDrawable(id) : null;
     }
 
     /** Opens the tile's activity by explicit component, with no extras: a card can name nothing else. */
@@ -500,14 +683,27 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     @Override
     public int getItemCount() {
-        return items.size() + (showLibrary ? 1 : 0);
+        return items.size() + (showLibrary ? 1 : 0) + (showDeck ? 1 : 0);
     }
+
+    /** minimal_home: a mood deck follows the apps (and the library footer, when that is on). */
+    private boolean showDeck;
+
+    void setShowDeck(boolean on) {
+        if (showDeck == on) return;
+        showDeck = on;
+        notifyDataSetChanged();
+    }
+
+    int deckPosition() { return showDeck ? items.size() + (showLibrary ? 1 : 0) : -1; }
+
+    boolean isDeckAt(int position) { return showDeck && position == deckPosition(); }
 
     int appCount() { return items.size(); }
 
     boolean isLibraryAt(int position) { return showLibrary && position == items.size(); }
 
-    @Override public int getItemViewType(int position) { return isLibraryAt(position) ? 1 : 0; }
+    @Override public int getItemViewType(int position) { return isDeckAt(position) ? 2 : isLibraryAt(position) ? 1 : 0; }
 
     boolean containsPackage(String pkg) {
         for (Entry entry : items) if (entry.pkg.equals(pkg)) return true;
@@ -516,6 +712,7 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     @Override
     public long getItemId(int position) {
+        if (isDeckAt(position)) return Long.MIN_VALUE + 1;
         return isLibraryAt(position) ? Long.MIN_VALUE : items.get(position).component.flattenToShortString().hashCode();
     }
 
@@ -612,13 +809,19 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     float focusScale() {
-        return !animations ? 1f : advancedEffects ? 1.12f : 1.10f;
+        return !animations ? 1f : minimal ? 1.2f : advancedEffects ? 1.12f : 1.10f;
     }
 
     /** A vivid colour sampled from the app's banner (or icon), cached per entry; a card's accent when it set one. */
     int ambientColorAt(int position) {
         if (position < 0 || position >= items.size()) return 0xFF444444;
         Entry e = items.get(position);
+        if (e.ambient == 0 && dockColors.containsKey(e.pkg)) {
+            try {
+                e.ambient = Color.parseColor(dockColors.get(e.pkg));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
         if (e.ambient == 0) e.ambient = vividColor(e.banner != null ? e.banner : e.icon);
         return e.ambient;
     }
@@ -674,6 +877,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     }
 
     static final class Holder extends RecyclerView.ViewHolder {
+        /** minimal_home: how much an unfocused logo dims. */
+        static final float REST_ALPHA = 0.55f;
         final View card;
         /** item_app.xml's tile_bg: the dark card behind an icon tile, or behind a banner that has transparent parts. */
         final Drawable cardBackground;
@@ -687,6 +892,22 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         /** Alpha of the name while the tile is not focused (always_show_names). */
         final float restNameAlpha;
         final boolean overshoot;
+        /** minimal_home: the focused tile zooms further and the others' logos dim, so the choice reads at a glance. */
+        boolean prominent;
+        private android.graphics.drawable.GradientDrawable frost;
+
+        /** The frosted-glass tile behind a focused logo (minimal_home). */
+        android.graphics.drawable.GradientDrawable frost() {
+            if (frost == null) {
+                float d = card.getResources().getDisplayMetrics().density;
+                frost = new android.graphics.drawable.GradientDrawable(
+                        android.graphics.drawable.GradientDrawable.Orientation.TL_BR, new int[]{0x38FFFFFF, 0x12FFFFFF});
+                frost.setCornerRadius(cornerRadius(card.getLayoutParams().width, d));
+                frost.setStroke(Math.max(1, Math.round(d)), 0x4DFFFFFF);
+                frost.setAlpha(0);
+            }
+            return frost;
+        }
 
         Holder(View v, TileListener listener, boolean animations, boolean advancedEffects,
                boolean reducedMotion, float restNameAlpha, boolean overshoot) {
@@ -725,7 +946,14 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
                 view.animate().cancel();
                 banner.animate().cancel();
                 name.animate().cancel();
-                float scale = !animations ? 1f : advancedEffects ? 1.12f : 1.10f;
+                float scale = !animations ? 1f : prominent ? 1.2f : advancedEffects ? 1.12f : 1.10f;
+                if (prominent) {
+                    banner.animate().alpha(focused ? 1f : REST_ALPHA).setDuration(focused ? 200 : 240).start();
+                    if (view.getBackground() == frost && frost != null) {
+                        android.animation.ObjectAnimator.ofInt(frost, "alpha", frost.getAlpha(), focused ? 255 : 0)
+                                .setDuration(focused ? 220 : 180).start();
+                    }
+                }
                 float s = focused ? scale : 1f;
                 if (!animations) {
                     view.setScaleX(1f);

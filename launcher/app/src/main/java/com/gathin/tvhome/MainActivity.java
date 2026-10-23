@@ -21,6 +21,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
@@ -61,6 +62,7 @@ import android.view.ViewGroup;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.animation.AnimationUtils;
+import android.view.animation.DecelerateInterpolator;
 import android.view.animation.LayoutAnimationController;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -78,7 +80,16 @@ import androidx.dynamicanimation.animation.SpringForce;
 import androidx.recyclerview.widget.GridLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import androidx.recyclerview.widget.LinearSmoothScroller;
+import android.graphics.BitmapFactory;
+import android.util.DisplayMetrics;
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONObject;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.util.ArrayList;
@@ -94,7 +105,7 @@ import java.util.Set;
 /**
  * tvOS style home: black, a pinned dock row, an app grid, and one glass highlight that springs between tiles.
  */
-public class MainActivity extends Activity implements AppAdapter.TileListener {
+public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingCard.Host, MatchCard.Host, ProfilePanel.Host, MusicWidget.Host, DiscoverPage.Host, AppAdapter.TileListener {
 
     private static final int LAUNCHER_SETTINGS_REQUEST = 42;
     /** Sent by QuickSettingsActivity: open Launcher settings from here so Home rebuilds when they close. */
@@ -116,7 +127,50 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private long settingsRevision;
     /** Idle time on Home before ClockActivity; 0 is off (config.xml, home_idle_clock_minutes). */
     private long idleClockMs;
-    private final Runnable showIdleClock = () -> startActivity(new Intent(this, ClockActivity.class));
+    /** config minimal_home: the quiet Home (Config.minimalHome). */
+    private boolean minimalHome;
+    /** minimal_home: Home has faded to the wallpaper; the next button only brings it back. */
+    private boolean fadedToWallpaper;
+    /** The key that woke a faded Home, whose ACTION_UP must not reach anything either. */
+    private int wakeKey = KeyEvent.KEYCODE_UNKNOWN;
+    /** The glow's alpha when Home faded, put back when it wakes. */
+    private float ambientAlphaBeforeFade;
+    /** minimal_home: tagline per dock package, and which of its lines shows (one more each time Home comes back). */
+    private Map<String, String> dockTaglines = Collections.emptyMap();
+    private int taglineTurn = -1;
+    /** minimal_home weather: coordinates (empty is off), the line beside the clock and when it was last asked for. */
+    private String weatherLat = "", weatherLon = "";
+    private TextView weather;
+    /** minimal_home: black over the wallpaper, more opaque the further the grid has scrolled. */
+    private View scrollShade;
+    /** minimal_home: focus is in the grid under the dock, so its rows are shown. */
+    private boolean gridOpen;
+    /** minimal_home: the mood deck's moods (empty: no deck), and the scene behind it. */
+    private List<MoodDeck.Mood> moods = Collections.emptyList();
+    private ImageView deckBackdrop;
+    private MoodDeck deckView;
+    private boolean moodPreview;
+    private String deckBackdropKey;
+    private long weatherAskedAt;
+    private static final long WEATHER_EVERY_MS = 30 * 60_000L;
+    /** minimal_home: now playing and live cricket under the clock. */
+    private StatusLines statusLines;
+    private LinearLayout statusBox;
+    /** minimal_home: what plays on the TV, above the dock. */
+    private NowPlayingCard nowPlayingCard;
+    /** minimal_home: "Sleep in 42 min" under the clock while the sleep timer runs. */
+    private TextView sleepLine;
+    /** minimal_home: the live match a followed side plays, above the dock on the left. */
+    private MatchCard matchCard;
+    /** minimal_home: YouTube Music at the top right, and the profile panel the avatar opens. */
+    private MusicWidget musicWidget;
+    private ProfilePanel profilePanel;
+    /** minimal_home: the Discover page Left of Home, and its once-a-morning opening. */
+    private DiscoverPage discoverPage;
+    private final Runnable showIdleClock = () -> {
+        if (minimalHome) fadeToWallpaper();
+        else startActivity(new Intent(this, ClockActivity.class));
+    };
     private String liveTvAction;
     private String liveTvInputId;
     /** The app library is on (config.xml, app_library): only then can the tile menu take an app off Home. */
@@ -339,6 +393,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         public void run() {
             updateGreeting();
             updateRace();
+            fetchWeather();
+            if (statusLines != null) statusLines.tick();
+            updateSleepLine();
             // The pill follows the network callbacks and each return to Home; only the diya's flame follows the
             // signal level, so only it needs this minute's binder calls (about 7 ms on the UI thread).
             if (festive) updateWifiLabel();
@@ -384,6 +441,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         sourcePanelAction = cfg.sourcePanelAction;
         sourcePanelExtra = cfg.sourcePanelExtra;
         coocaaSources = cfg.coocaaSources;
+        minimalHome = cfg.minimalHome;
+        dockTaglines = cfg.dockTaglines;
+        weatherLat = cfg.weatherLatitude;
+        weatherLon = cfg.weatherLongitude;
 
         root = findViewById(R.id.root);
         root.setBackgroundColor(cfg.backgroundColor);
@@ -396,6 +457,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         sky.setIntensity(cfg.skyIntensity);
         glass = findViewById(R.id.glass);
         if (festive) glass.setAccent(festival.accentColor());
+        // minimal_home: no highlight at all; a focused tile only grows.
+        if (minimalHome) glass.setVisibility(View.GONE);
         ambient = findViewById(R.id.ambient);
         // The glow is one bitmap, so its alpha can be applied while drawing it. Otherwise every frame of
         // a fade renders it into a full-screen offscreen buffer first.
@@ -451,6 +514,106 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             date.setTextSize(11f);
             date.setPadding(0, (int) (4 * density), 0, 0);
         }
+        if (minimalHome) {
+            // The time alone: no greeting, no date and no rule between them.
+            greeting.setVisibility(View.GONE);
+            findViewById(R.id.dateRule).setVisibility(View.GONE);
+            findViewById(R.id.date).setVisibility(View.GONE);
+            shamsiDate.setVisibility(View.GONE);
+            findViewById(R.id.ampm).setVisibility(View.GONE);
+            // The tagline over the dock: lighter and smaller than an app name.
+            heroName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f);
+            heroName.setLetterSpacing(-0.01f);
+            // A soft black gradient across the lower part, so the dock sits on dark over any wallpaper.
+            View shade = new View(this);
+            shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    // A light shade along the top too, so the time and the icons read over a bright wallpaper.
+                    new int[]{0x80000000, 0x00000000, 0x00000000, 0x14000000, 0xA6000000, 0xF2000000}));
+            shade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            root.addView(shade, root.indexOfChild(ambient), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // Darkens the wallpaper further as the grid scrolls up under the dock (see the scroll listener).
+            scrollShade = new View(this);
+            scrollShade.setBackgroundColor(Color.BLACK);
+            scrollShade.setAlpha(0f);
+            scrollShade.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            root.addView(scrollShade, root.indexOfChild(ambient), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            // The mood deck's scene: a darkened black-and-white backdrop with a vignette, shown only on the deck.
+            deckBackdrop = new ImageView(this);
+            deckBackdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            deckBackdrop.setAlpha(0f);
+            GradientDrawable vignette = new GradientDrawable();
+            vignette.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+            vignette.setGradientRadius(getResources().getDisplayMetrics().widthPixels * 0.7f);
+            vignette.setColors(new int[]{0x33000000, 0x99000000, 0xF0000000});
+            deckBackdrop.setForeground(vignette);
+            deckBackdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            root.addView(deckBackdrop, root.indexOfChild(ambient), new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (!weatherLat.isEmpty() && !weatherLon.isEmpty()) addWeatherLine();
+            if (cfg.nowPlaying || !cfg.cricketFollow.isEmpty()) {
+                // Floats under the clock over everything, so a line coming or going never moves the dock or the grid.
+                statusBox = new LinearLayout(this);
+                statusBox.setOrientation(LinearLayout.VERTICAL);
+                root.addView(statusBox, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                clockBlock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+                    Rect at = new Rect(0, 0, v.getWidth(), v.getHeight());
+                    root.offsetDescendantRectToMyCoords(v, at);
+                    statusBox.setX(at.left + 4 * density);
+                    statusBox.setY(at.bottom);
+                    if (musicWidget != null) {
+                        // Under the top-right icons, its right edge on theirs.
+                        View icons = findViewById(R.id.topButtons);
+                        Rect ir = new Rect(0, 0, icons.getWidth(), icons.getHeight());
+                        root.offsetDescendantRectToMyCoords(icons, ir);
+                        FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) musicWidget.getLayoutParams();
+                        int end = root.getWidth() - ir.right, top = ir.bottom + Math.round(14 * density);
+                        if (mlp.rightMargin != end || mlp.topMargin != top) {
+                            mlp.rightMargin = end;
+                            mlp.topMargin = top;
+                            musicWidget.setLayoutParams(mlp);
+                        }
+                    }
+                });
+                // The card above the dock shows what plays; the line under the clock is left to cricket.
+                matchCard = new MatchCard(this, this);
+                FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+                mlp.setMarginStart(Math.round(64 * density));
+                mlp.bottomMargin = Math.round(190 * density);
+                root.addView(matchCard, mlp);
+                statusLines = new StatusLines(this, statusBox, cfg.cricketFollow, false, matchCard::show);
+                sleepLine = new TextView(this);
+                sleepLine.setTextColor(0xD9FFFFFF);
+                sleepLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+                sleepLine.setTypeface(getResources().getFont(R.font.outfit_regular));
+                sleepLine.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_sleep, 0, 0, 0);
+                sleepLine.setCompoundDrawablePadding(Math.round(8 * density));
+                sleepLine.setGravity(Gravity.CENTER_VERTICAL);
+                sleepLine.setVisibility(View.GONE);
+                LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                sl.topMargin = Math.round(8 * density);
+                statusBox.addView(sleepLine, sl);
+            }
+            if (getPackageManager().getLaunchIntentForPackage(MusicWidget.PACKAGE) != null
+                    || getPackageManager().getLeanbackLaunchIntentForPackage(MusicWidget.PACKAGE) != null) {
+                musicWidget = new MusicWidget(this, this);
+                root.addView(musicWidget, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
+            }
+            if (cfg.nowPlaying) {
+                nowPlayingCard = new NowPlayingCard(this, this, cfg.dockLogos);
+                FrameLayout.LayoutParams clp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+                clp.setMarginEnd(Math.round(64 * density));
+                clp.bottomMargin = Math.round(190 * density);
+                root.addView(nowPlayingCard, clp);
+                if (cfg.cardPreview) root.postDelayed(this::showSampleCard, 1200);
+            }
+        }
         vpnApp = cfg.vpnApp;
         moduleCards = cfg.moduleCards;
         hiddenApps = new HashSet<>(cfg.hiddenApps);
@@ -495,7 +658,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             }
         });
         ((GridLayoutManager) grid.getLayoutManager()).setSpanSizeLookup(new GridLayoutManager.SpanSizeLookup() {
-            @Override public int getSpanSize(int position) { return adapter != null && adapter.isLibraryAt(position) ? COLUMNS : 1; }
+            @Override public int getSpanSize(int position) {
+                return adapter != null && (adapter.isLibraryAt(position) || adapter.isDeckAt(position)) ? COLUMNS : 1;
+            }
         });
         grid.setHasFixedSize(true);
         grid.setItemAnimator(null);
@@ -511,7 +676,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             public void onChildViewDetachedFromWindow(@NonNull View v) {
             }
         });
-        if (dockRow) grid.addItemDecoration(new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity, cfg.dockGlass, cfg.dockEvenPadding));
+        if (dockRow && !minimalHome) grid.addItemDecoration(new DockDecoration(COLUMNS, density, cinematic, cfg.alwaysShowNames, cfg.dockOpacity, cfg.dockGlass, cfg.dockEvenPadding));
         if (cfg.fadeRows) TopFade.attach(grid, 48 * density);
         // Reduced motion: the tiles are simply there, with no entrance (reloadApps skips it there too).
         if (animations && !reducedMotion) {
@@ -524,6 +689,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Order savedOrder = Order.load(Order.file(this));
         adapter.setSavedOrder(Order.ranks(savedOrder, dockApps), Order.docked(savedOrder, dockApps));
         grid.setAdapter(adapter);
+        if (minimalHome) {
+            moodPreview = cfg.moodPreview;
+            moods = MoodDeck.load(this, cfg.moodPreview);
+            adapter.setShowDeck(!moods.isEmpty());
+            if (cfg.moodPreview && !moods.isEmpty()) grid.postDelayed(this::focusDeck, 1500);
+        }
 
         // tvOS layout: push the dock row towards the bottom of the screen, leaving room for
         // rows_below_dock grid rows under it; the rest of the grid stays below until you press Down.
@@ -548,6 +719,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (grid.getPaddingTop() != want) {
                 grid.setPadding(grid.getPaddingLeft(), want, grid.getPaddingRight(), grid.getPaddingBottom());
             }
+            // minimal_home: the now-playing card sits just above the dock row, beside the tagline.
+            int above = root.getHeight() - (grid.getTop() + ((View) grid.getParent()).getTop() + want) + Math.round(26 * density);
+            for (View card : new View[]{nowPlayingCard, matchCard}) {
+                if (card == null || above <= 0) continue;
+                FrameLayout.LayoutParams clp = (FrameLayout.LayoutParams) card.getLayoutParams();
+                if (clp.bottomMargin != above) {
+                    clp.bottomMargin = above;
+                    card.setLayoutParams(clp);
+                }
+            }
             // Cold start or column count > 4: the first focus can run before the grid has its final width or
             // padding, leaving the glass at the XML design size until a key is pressed.
             grid.post(this::refitGlass);
@@ -557,6 +738,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         grid.addOnScrollListener(new RecyclerView.OnScrollListener() {
             @Override
             public void onScrolled(@NonNull RecyclerView rv, int dx, int dy) {
+                if (scrollShade != null) {
+                    float travel = Math.max(1, rv.getHeight() * 0.5f);
+                    scrollShade.setAlpha(Math.min(1f, rv.computeVerticalScrollOffset() / travel) * 0.6f);
+                }
                 if (!glassShown) return;
                 glassTargetY -= dy;
                 glassScrollShift -= dy;
@@ -619,9 +804,9 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             libraryFromTopBar = true;   // closing it goes back to this button, not to the pill after the last row
         });
         btnLibraryTop.setVisibility(cfg.libraryButton && cfg.appLibrary ? View.VISIBLE : View.GONE);
-        iconOnlyButtons = cfg.iconOnlyButtons;
+        iconOnlyButtons = cfg.iconOnlyButtons || minimalHome;
         topMenu = cfg.topMenu;
-        wifiIconOnly = iconOnlyButtons && cfg.wifiLabelWidth <= 0;
+        wifiIconOnly = iconOnlyButtons && (minimalHome || cfg.wifiLabelWidth <= 0);
         if (cfg.wifiStatusColor) {
             wifiPlainTint = btnWifi.getCompoundDrawableTintList();
             wifiOnlineTint = getColorStateList(R.color.pill_icon_online);
@@ -645,11 +830,32 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             topButtons.setGravity(Gravity.CENTER_VERTICAL);
         }
         if (iconOnlyButtons) {
-            if (cfg.wifiLabelWidth > 0) btnWifi.setMaxWidth(Math.round(cfg.wifiLabelWidth * density));
+            if (!wifiIconOnly) btnWifi.setMaxWidth(Math.round(cfg.wifiLabelWidth * density));
             else makeIconOnly(btnWifi);
             makeIconOnly((TextView) btnSettings);
         }
-        if (cfg.iconOnlyInputs) makeIconOnly((TextView) btnInputs);
+        if (cfg.iconOnlyInputs || minimalHome) makeIconOnly((TextView) btnInputs);
+        if (minimalHome) {
+            // Wi-Fi, Inputs, Settings: bare white icons, no pill. Focus only grows the icon.
+            LinearLayout topButtons = findViewById(R.id.topButtons);
+            topButtons.removeView(btnWifi);
+            topButtons.addView(btnWifi, 0);
+            ColorStateList white = ColorStateList.valueOf(Color.WHITE);
+            // An arrow into a box: the plug glyph reads as Ethernet next to the Wi-Fi icon.
+            ((TextView) btnInputs).setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_input_arrow, 0, 0, 0);
+            for (TextView button : new TextView[]{btnWifi, (TextView) btnInputs, (TextView) btnSettings}) {
+                button.setBackground(null);
+                button.setDefaultFocusHighlightEnabled(false);
+                button.setCompoundDrawableTintList(white);
+            }
+        }
+        if (minimalHome) {
+            // The gear opens the styled settings panel; holding it keeps the launcher's menu. Selected, it turns a
+            // little as it grows.
+            ((TextView) btnSettings).setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings_gear, 0, 0, 0);
+            profilePanel = new ProfilePanel(this, this, cfg.profileName);
+            btnSettings.setOnClickListener(v -> profilePanel.show());
+        }
         btnSettings.setOnLongClickListener(v -> {
             showSettingsMenu();
             return true;
@@ -662,11 +868,17 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return true;
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                // minimal_home: the YouTube Music widget sits right under the icons.
+                if (musicWidget != null && musicWidget.getVisibility() == View.VISIBLE && musicWidget.getAlpha() > 0.5f) {
+                    musicWidget.requestFocus();
+                    return true;
+                }
                 // Back to the dock tile Up came from, not wherever the focus finder lands.
                 focusTile(lastFocused % COLUMNS);
                 return true;
             }
-            int firstButton = btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : firstTopButton().getId();
+            int firstButton = minimalHome && btnWifi.getVisibility() == View.VISIBLE ? R.id.btnWifi
+                    : btnInputs.getVisibility() == View.VISIBLE ? R.id.btnInputs : firstTopButton().getId();
             int leftButton = rtlMenuBar ? R.id.btnSettings : firstButton;
             int rightButton = rtlMenuBar ? firstButton : R.id.btnSettings;
             if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return v.getId() == leftButton;
@@ -677,7 +889,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         btnSettings.setOnKeyListener(pillKeys);
         btnReorder.setOnKeyListener(pillKeys);
         btnLibraryTop.setOnKeyListener(pillKeys);
-        if (advancedEffects) {
+        if (minimalHome) {
+            for (View button : new View[]{btnInputs, btnWifi, btnReorder, btnLibraryTop, btnSettings}) {
+                button.setOnFocusChangeListener((view, focused) -> {
+                    growOnFocus(view, focused, 1.18f);
+                    if (view == btnSettings) view.animate().rotation(focused ? 60f : 0f).setDuration(focused ? 420 : 300)
+                            .setInterpolator(new DecelerateInterpolator(1.8f)).start();
+                });
+            }
+        } else if (advancedEffects) {
             for (View button : new View[]{btnInputs, btnWifi, btnReorder, btnLibraryTop, btnSettings}) {
                 button.setOnFocusChangeListener((view, focused) -> view.animate()
                         .scaleX(focused ? 1.04f : 1f).scaleY(focused ? 1.04f : 1f)
@@ -715,6 +935,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     .build(), vpnCallback);
         }
+        if (minimalHome) {
+            discoverPage = new DiscoverPage(this, this, cfg.weatherLatitude, cfg.weatherLongitude);
+            root.addView(discoverPage, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            if (cfg.discoverPreview) root.postDelayed(discoverPage::show, 2000);
+        }
+        if (profilePanel != null) root.addView(profilePanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         // Not after recreate(): the launch intent survives it and would open the settings again.
         if (savedInstanceState == null && !openLauncherSettingsIfAsked(getIntent())) openInputsIfAsked(getIntent());
     }
@@ -782,6 +1010,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (openLauncherSettingsIfAsked(intent)) return;
         if (openInputsIfAsked(intent)) return;
         if (intent == null || !intent.hasCategory(Intent.CATEGORY_HOME)) return;
+        if (minimalHome) {
+            // Home brings back the dock app last used, not the first one.
+            if (!stopped) grid.post(() -> focusTile(Math.max(0, adapter.positionOf(lastFocusedKey))));
+            return;
+        }
         grid.scrollToPosition(0);
         lastFocused = 0;
         lastFocusedKey = adapter.getItemCount() > 0 ? adapter.keyAt(0) : null;
@@ -825,6 +1058,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         }
         restartIdleClock();
         promptsPaused = false;
+        taglineTurn++;
+        fetchWeather();
+        // Sunday's fresh picks for the mood deck; the deck is rebuilt with them once they are in.
+        if (!moods.isEmpty()) FreshPicks.refreshIfDue(this, moodPreview, () -> runOnUiThread(this::reloadMoods));
+        if (statusLines != null) statusLines.start();
+        updateSleepLine();
+        if (nowPlayingCard != null) nowPlayingCard.start();
+        if (musicWidget != null) musicWidget.start();
+        openMorningDiscover();
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
         switch (tileRefresh.onResume(packagesChangedSinceRebuild())) {
             case REBUILD:
@@ -1023,6 +1265,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     protected void onPause() {
         super.onPause();
         root.removeCallbacks(showIdleClock);
+        if (fadedToWallpaper) wakeFromWallpaper(false);
+        if (statusLines != null) statusLines.stop();
+        if (nowPlayingCard != null) nowPlayingCard.stop();
+        if (musicWidget != null) musicWidget.stop();
+        if (profilePanel != null && profilePanel.isOpen()) profilePanel.close();
+        if (discoverPage != null && discoverPage.isOpen()) discoverPage.close();
         endReorder();   // Home or another app while reordering keeps the order so far
         wallpaperPlayer.stop();
         stopAmbientAnimation();
@@ -1128,6 +1376,16 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (nowPlayingCard != null && !fadedToWallpaper && nowPlayingCard.mediaKey(event)) return true;
+        if (fadedToWallpaper && event.getAction() == KeyEvent.ACTION_DOWN) {
+            wakeKey = event.getKeyCode();
+            wakeFromWallpaper(true);
+            return true;
+        }
+        if (wakeKey != KeyEvent.KEYCODE_UNKNOWN && event.getKeyCode() == wakeKey) {
+            if (event.getAction() == KeyEvent.ACTION_UP) wakeKey = KeyEvent.KEYCODE_UNKNOWN;
+            return true;
+        }
         if (handleSettingsKey(event)) return true;
         if (tileMenuEnabled && !reordering && openPopup == null && cardPrompt == null
                 && event.getKeyCode() == KeyEvent.KEYCODE_MENU) {
@@ -1347,7 +1605,27 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             return pos != RecyclerView.NO_POSITION && movingKey.equals(adapter.keyAt(pos)) ? 1f : 0.45f;
         }
         if (dockEditSlot >= 0 && pos >= 0 && pos < COLUMNS && pos != dockEditSlot) return 0.45f;
+        // minimal_home: the grid under the dock stays hidden until Down moves focus into it.
+        if (minimalHome && !gridOpen && pos >= COLUMNS) return 0f;
         return 1f;
+    }
+
+    /** minimal_home: fades the rows under the dock in when focus enters them and out when it returns to the dock. */
+    private void setGridOpen(boolean open) {
+        if (gridOpen == open) return;
+        gridOpen = open;
+        // The card belongs to the dock's page; the grid and the deck scroll up over where it sits.
+        if (nowPlayingCard != null) nowPlayingCard.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        if (matchCard != null) matchCard.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        if (musicWidget != null) musicWidget.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        for (int i = 0; i < grid.getChildCount(); i++) {
+            View child = grid.getChildAt(i);
+            int pos = grid.getChildAdapterPosition(child);
+            if (pos < COLUMNS) continue;
+            child.animate().cancel();
+            if (reducedMotion || !animations) child.setAlpha(tileAlpha(pos));
+            else child.animate().alpha(tileAlpha(pos)).setDuration(open ? 280 : 200).start();
+        }
     }
 
     /** Ends the mode and saves the order if it changed since the mode started. */
@@ -1448,7 +1726,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public void onBackPressed() {
-        // Home screen: Back goes nowhere.
+        // Home screen: Back goes nowhere, except from the grid on a minimal Home, where it returns to the dock.
+        if (minimalHome && lastFocused >= COLUMNS && grid.hasFocus()) focusTile(lastFocused % COLUMNS);
     }
 
     // ---- glass highlight -------------------------------------------------------------------------
@@ -1478,6 +1757,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     @Override
     public void onTileFocused(int position, View card) {
+        if (minimalHome) {
+            setGridOpen(position >= COLUMNS);
+            parallax(position);
+        }
+        if (statusBox != null && statusBox.getAlpha() < 1f) statusBox.animate().alpha(1f).setDuration(250).start();
         lastFocused = position;
         lastFocusedKey = adapter.keyAt(position);
         // Focus restored before the first layout (cold start): the tile has no size yet, and the glass
@@ -1492,6 +1776,12 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         Rect r = tileRect;
         r.set(0, 0, card.getWidth(), card.getHeight());
         root.offsetDescendantRectToMyCoords(card, r);
+        // minimal_home: the glow behind the dock follows the focused logo.
+        if (minimalHome && root.getWidth() > 0) {
+            float glowX = r.exactCenterX() - root.getWidth() / 2f;
+            if (reducedMotion || !animations) ambient.setTranslationX(glowX);
+            else ambient.animate().translationX(glowX).setDuration(420).setInterpolator(new DecelerateInterpolator(1.5f)).start();
+        }
         float pad = 6f * density;        // matches GlassView's glow inset
         float scale = adapter.focusScale();
         float w = card.getWidth() * scale + 2 * pad;
@@ -1636,7 +1926,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
 
     /** The shelf's text for this dock app: its name and, on the cinematic shelf, "Last opened" and the dots. */
     private void fillHero(int position, String label) {
-        heroName.setText(label);
+        heroName.setText(minimalHome ? tagline(position, label) : label);
         if (!cinematic) return;
         updateHeroMeta(position);
         updateHeroDots(position);
@@ -1782,7 +2072,18 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
             Canvas canvas = new Canvas(bmp);
             Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-            if (cinematic) {
+            if (minimalHome) {
+                // A soft, low glow behind the dock only, so the wallpaper keeps its own black and white.
+                RadialGradient low = new RadialGradient(
+                        w * 0.5f, h * 0.72f, w * 0.42f,
+                        new int[]{0x33FFFFFF, 0x12FFFFFF, 0x00FFFFFF},
+                        new float[]{0f, 0.5f, 1f},
+                        Shader.TileMode.CLAMP);
+                Matrix squash = new Matrix();
+                squash.setScale(1f, 0.5f, w * 0.5f, h * 0.72f);
+                low.setLocalMatrix(squash);
+                paint.setShader(low);
+            } else if (cinematic) {
                 // Higher and stronger, from the corner away from the shelf's text: the app's colour floods
                 // the top of the screen over its artwork, and the scrim keeps the text side dark.
                 boolean rtl = getResources().getBoolean(R.bool.rtl_menu_bar);
@@ -1816,8 +2117,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             glow.setGravity(Gravity.FILL);
             ambient.setBackground(glow);
         }
+        // minimal_home: a calmer glow, the app's colour blended toward the black-and-white wallpaper's grey.
+        if (minimalHome) color = blendTowardGrey(color);
         // The default tint mode, SRC_IN, keeps the mask's alpha and takes the colour from the tint.
         glow.setTint(0xFF000000 | color);
+    }
+
+    private static int blendTowardGrey(int c) {
+        int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF, grey = 0xB0;
+        return 0xFF000000 | ((r * 6 + grey * 4) / 10 << 16) | ((g * 6 + grey * 4) / 10 << 8) | ((b * 6 + grey * 4) / 10);
     }
 
     private void transitionAmbient(int color) {
@@ -2095,6 +2403,11 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         int target;
         // Horizontal: swallow the key at a row's ends so focus never wraps to the next row or
         // escapes up into the top bar. Mid-row moves fall through to the default focus search.
+        // minimal_home: Left from the first dock app opens Discover.
+        if (discoverPage != null && keyCode == KeyEvent.KEYCODE_DPAD_LEFT && position == 0) {
+            discoverPage.show();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
             boolean forward = rtlAppGrid ? keyCode == KeyEvent.KEYCODE_DPAD_LEFT : keyCode == KeyEvent.KEYCODE_DPAD_RIGHT;
             if (forward && position == adapter.focusablePosition(count - 1) && adapter.isLibraryAt(count)) {
@@ -2107,12 +2420,22 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                     rtlAppGrid, keyCode == KeyEvent.KEYCODE_DPAD_LEFT);
         }
         if (keyCode == KeyEvent.KEYCODE_DPAD_UP) {
+            // minimal_home: the match and now-playing cards sit between the dock and the top bar; Up goes to the
+            // one on the same side, or whichever shows.
+            boolean match = matchCard != null && matchCard.getVisibility() == View.VISIBLE && matchCard.getAlpha() > 0.5f;
+            boolean playing = nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE && nowPlayingCard.getAlpha() > 0.5f;
+            if (position < COLUMNS && (match || playing)) {
+                boolean left = position < COLUMNS / 2;
+                (match && (left || !playing) ? matchCard : nowPlayingCard).requestFocus();
+                return true;
+            }
             if (position < COLUMNS) return false;          // dock row: let focus move to the top bar
             target = position - COLUMNS;
         } else {
             int lastRowStart = ((count - 1) / COLUMNS) * COLUMNS;
             if (position >= lastRowStart) {
                 if (adapter.isLibraryAt(count)) focusLibrary();
+                else if (adapter.deckPosition() >= 0) focusDeck();
                 return true;
             }
             target = Math.min(position + COLUMNS, count - 1);
@@ -2389,7 +2712,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
                 vpn = false;
             } else if (ethernet) {
                 text = getString(R.string.ethernet);
-                icon = R.drawable.ic_ethernet;
+                // minimal_home keeps the Wi-Fi glyph for any connection.
+                if (!minimalHome) icon = R.drawable.ic_ethernet;
                 flame = 4;
                 steady = true;
             } else if (wifi) {
@@ -2471,6 +2795,328 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean libraryFromTopBar;
 
     /** Turns a labelled top pill into the round TopButtonIcon shape: no text, the icon centred by even padding. */
+    // ---- mood deck ---------------------------------------------------------------------------------
+
+    @Override
+    public View moodDeck(ViewGroup parent) {
+        if (moods.isEmpty()) return null;
+        deckView = new MoodDeck(this, moods, this, animations && !reducedMotion, parent.getHeight());
+        return deckView;
+    }
+
+    /** New fresh picks arrived: rebuild the deck's moods (its view is recreated on the next bind). */
+    private void reloadMoods() {
+        if (isDestroyed()) return;
+        moods = MoodDeck.load(this, moodPreview);
+        if (deckView != null) deckView.setMoods(moods);
+    }
+
+    /** Scrolls the deck up to the top of the grid, under the clock, then gives it focus. */
+    private void focusDeck() {
+        int position = adapter.deckPosition();
+        if (position < 0) return;
+        setGridOpen(true);
+        RecyclerView.SmoothScroller scroller = new LinearSmoothScroller(this) {
+            @Override public int calculateDtToFit(int viewStart, int viewEnd, int boxStart, int boxEnd, int snap) {
+                return -viewStart;
+            }
+
+            @Override protected float calculateSpeedPerPixel(DisplayMetrics dm) {
+                return reducedMotion ? 0.05f : 60f / dm.densityDpi;
+            }
+
+            @Override protected void onStop() {
+                super.onStop();
+                grid.post(() -> {
+                    RecyclerView.ViewHolder h = grid.findViewHolderForAdapterPosition(position);
+                    if (h != null) h.itemView.requestFocus();
+                });
+            }
+        };
+        scroller.setTargetPosition(position);
+        grid.getLayoutManager().startSmoothScroll(scroller);
+    }
+
+    @Override
+    public void onCardDown() {
+        focusTile(Math.max(0, Math.min(lastFocused % COLUMNS, adapter.dockFilled() - 1)));
+    }
+
+    @Override
+    public void onCardShown(boolean shown) {
+    }
+
+    @Override
+    public boolean cardsCovered() {
+        return gridOpen;
+    }
+
+    @Override
+    public void onDiscoverClosed() {
+        focusTile(0);
+    }
+
+    /** Morning mode: the first Home after 6 am (until noon) opens Discover by itself, once a day. */
+    private void openMorningDiscover() {
+        if (discoverPage == null) return;
+        java.time.LocalDateTime now = java.time.LocalDateTime.now();
+        if (now.getHour() < 6 || now.getHour() >= 12) return;
+        String today = now.toLocalDate().toString();
+        android.content.SharedPreferences p = getSharedPreferences("discover", MODE_PRIVATE);
+        if (today.equals(p.getString("morning", ""))) return;
+        p.edit().putString("morning", today).apply();
+        root.postDelayed(() -> { if (!isFinishing() && hasWindowFocus()) discoverPage.show(); }, 700);
+    }
+
+    /**
+     * minimal_home's parallax: the wallpaper drifts a little against the focused dock app and leans in when the
+     * grid opens. It moves only when focus does, so an idle Home draws nothing.
+     */
+    private void parallax(int position) {
+        View wall = root.getChildAt(0);
+        if (!(wall instanceof ImageView) || reducedMotion || !animations) return;
+        float step = 7 * density;
+        float x = position < COLUMNS ? -(position - (COLUMNS - 1) / 2f) * step : 0f;
+        float scale = gridOpen ? 1.08f : 1.05f;
+        wall.animate().translationX(x).translationY(gridOpen ? -10 * density : 0f).scaleX(scale).scaleY(scale)
+                .setDuration(900).setInterpolator(new DecelerateInterpolator(2f)).start();
+    }
+
+    @Override
+    public void onMusicWidgetDown() {
+        boolean playing = nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE && nowPlayingCard.getAlpha() > 0.5f;
+        if (playing) nowPlayingCard.requestFocus();
+        else focusTile(Math.max(0, Math.min(lastFocused % COLUMNS, adapter.dockFilled() - 1)));
+    }
+
+    @Override
+    public void onMusicWidgetUp() {
+        findViewById(R.id.btnSettings).requestFocus();
+    }
+
+    @Override
+    public void onPanelInputs() {
+        btnInputs.requestFocus();
+        showInputs();
+    }
+
+    @Override
+    public void onPanelLauncherSettings() {
+        startActivityForResult(new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST);
+    }
+
+    @Override
+    public void onPanelClosed() {
+        findViewById(R.id.btnSettings).requestFocus();
+    }
+
+    @Override
+    public void onMatchCardDown() {
+        focusTile(0);
+    }
+
+    @Override
+    public void onMatchCardRight() {
+        if (nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE) nowPlayingCard.requestFocus();
+    }
+
+    /** The match card takes the tagline's place on the left while it shows. */
+    @Override
+    public void onMatchCardShown(boolean shown) {
+        hero.animate().cancel();
+        hero.setVisibility(shown ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    /** Previews only (now_playing_preview): the card with a sample track, its art from the mood deck's scenes. */
+    private void showSampleCard() {
+        Bitmap art = null;
+        try (java.io.InputStream in = getAssets().open("moods/backdrops/the-office.jpg")) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inSampleSize = 4;
+            art = BitmapFactory.decodeStream(in, null, o);
+        } catch (IOException ignored) {
+        }
+        nowPlayingCard.showSample(art, "The Office \u2014 Best of Michael Scott", "Peacock",
+                "com.google.android.youtube.tv", true);
+    }
+
+    @Override
+    public void onDeckFocused() {
+        if (statusBox != null) statusBox.animate().alpha(0f).setDuration(200).start();
+        hideGlass();
+        hideHero();
+        ambient.animate().cancel();
+        ambient.animate().alpha(0f).setDuration(200).start();
+    }
+
+    @Override
+    public void onDeckUp() {
+        setGridOpen(true);
+        int count = adapter.appCount();
+        if (count == 0) { firstTopButton().requestFocus(); return; }
+        int lastRow = ((count - 1) / COLUMNS) * COLUMNS;
+        focusTile(Math.min(lastRow + lastFocused % COLUMNS, count - 1));
+    }
+
+    @Override
+    public void onDeckBackdrop(String key, int moodColor) {
+        if (deckBackdrop == null) return;
+        deckBackdrop.animate().cancel();
+        if (key == null) {
+            deckBackdropKey = null;
+            deckBackdrop.animate().alpha(0f).setDuration(250).withEndAction(() -> {
+                if (deckBackdropKey == null) deckBackdrop.setImageDrawable(null);
+            }).start();
+            return;
+        }
+        if (key.equals(deckBackdropKey)) {
+            deckBackdrop.animate().alpha(1f).setDuration(300).start();
+            return;
+        }
+        deckBackdropKey = key;
+        Bitmap scene = null;
+        try (java.io.InputStream in = FreshPicks.open(this, "backdrops", key)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            scene = BitmapFactory.decodeStream(in, null, o);
+        } catch (Exception ignored) {
+        }
+        Bitmap next = scene;
+        if (reducedMotion || !animations || deckBackdrop.getAlpha() == 0f) {
+            deckBackdrop.setImageBitmap(next);
+            deckBackdrop.animate().alpha(1f).setDuration(reducedMotion ? 0 : 400).start();
+            return;
+        }
+        deckBackdrop.animate().alpha(0.15f).setDuration(180).withEndAction(() -> {
+            deckBackdrop.setImageBitmap(next);
+            deckBackdrop.animate().alpha(1f).setDuration(320).start();
+        }).start();
+    }
+
+    private void updateSleepLine() {
+        if (sleepLine == null) return;
+        int left = SleepTimer.minutesLeft(this);
+        sleepLine.setVisibility(left > 0 ? View.VISIBLE : View.GONE);
+        if (left > 0) sleepLine.setText(getString(R.string.sleep_left, left));
+    }
+
+    /** minimal_home: this dock app's tagline, one of its "|" lines in turn, or its name when it has none. */
+    private String tagline(int position, String label) {
+        String lines = dockTaglines.get(adapter.packageAt(position));
+        if (lines == null) return label;
+        String[] all = lines.split("\\|");
+        return all[Math.floorMod(taglineTurn, all.length)].trim();
+    }
+
+    /** minimal_home: an outline icon and the temperature beside the clock, empty until the first answer. */
+    private void addWeatherLine() {
+        View clock = findViewById(R.id.clock);
+        LinearLayout row = (LinearLayout) clock.getParent();
+        weather = new TextView(this);
+        weather.setTextColor(0xE6FFFFFF);
+        weather.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f);
+        weather.setTypeface(((TextView) clock).getTypeface());
+        weather.setIncludeFontPadding(false);
+        weather.setCompoundDrawablePadding(Math.round(8 * density));
+        weather.setGravity(Gravity.CENTER_VERTICAL);
+        weather.setVisibility(View.INVISIBLE);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.BOTTOM;
+        lp.setMarginStart(Math.round(24 * density));
+        lp.bottomMargin = Math.round(7 * density);
+        row.addView(weather, row.indexOfChild(clock) + 1, lp);
+    }
+
+    /**
+     * minimal_home: asks Open-Meteo (no key) for the current temperature and weather code, only while Home is on
+     * screen (onResume and the minute tick) and at most every 30 minutes. A failed request tries again in 5.
+     */
+    private void fetchWeather() {
+        if (weather == null) return;
+        long now = SystemClock.elapsedRealtime();
+        if (weatherAskedAt != 0 && now - weatherAskedAt < WEATHER_EVERY_MS) return;
+        weatherAskedAt = now;
+        String url = "https://api.open-meteo.com/v1/forecast?latitude=" + Uri.encode(weatherLat)
+                + "&longitude=" + Uri.encode(weatherLon) + "&current=temperature_2m,weather_code&timezone=auto";
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(8000);
+                StringBuilder body = new StringBuilder();
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                    for (String line; (line = r.readLine()) != null; ) body.append(line);
+                }
+                JSONObject current = new JSONObject(body.toString()).getJSONObject("current");
+                long temp = Math.round(current.getDouble("temperature_2m"));
+                int icon = weatherIcon(current.getInt("weather_code"));
+                runOnUiThread(() -> {
+                    if (isDestroyed()) return;
+                    weather.setText(temp + "\u00B0C");
+                    weather.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, 0, 0, 0);
+                    weather.setVisibility(View.VISIBLE);
+                });
+            } catch (Exception e) {
+                weatherAskedAt = SystemClock.elapsedRealtime() - WEATHER_EVERY_MS + 5 * 60_000L;
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }, "weather").start();
+    }
+
+    /** WMO weather code to one of the outline icons. */
+    private static int weatherIcon(int code) {
+        if (code == 0) return R.drawable.ic_wx_clear;
+        if (code <= 2) return R.drawable.ic_wx_partly;
+        if (code == 3) return R.drawable.ic_wx_cloud;
+        if (code == 45 || code == 48) return R.drawable.ic_wx_fog;
+        if (code >= 95) return R.drawable.ic_wx_storm;
+        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return R.drawable.ic_wx_rain;
+        return R.drawable.ic_wx_cloud;
+    }
+
+    /** minimal_home's only focus state: the view grows a little with a short ease, and shrinks back. */
+    void growOnFocus(View view, boolean focused, float scale) {
+        float s = focused && animations ? scale : 1f;
+        view.animate().cancel();
+        if (reducedMotion) {
+            view.setScaleX(s);
+            view.setScaleY(s);
+            return;
+        }
+        view.animate().scaleX(s).scaleY(s).setDuration(focused ? 200 : 160)
+                .setInterpolator(new DecelerateInterpolator(1.5f)).start();
+    }
+
+    /** minimal_home, idle: everything on Home fades away and leaves the wallpaper (or the plain background). */
+    private void fadeToWallpaper() {
+        if (fadedToWallpaper || openPopup != null || cardPrompt != null || reordering) return;
+        fadedToWallpaper = true;
+        ambientAlphaBeforeFade = ambient.getAlpha();
+        for (View v : new View[]{findViewById(R.id.content), ambient}) {
+            v.animate().cancel();
+            v.animate().alpha(0f).setDuration(reducedMotion ? Motion.REDUCED_MS : 900).start();
+        }
+    }
+
+    /** Brings a faded Home back, animated when the owner pressed a button, at once when Home is left. */
+    private void wakeFromWallpaper(boolean animate) {
+        fadedToWallpaper = false;
+        View content = findViewById(R.id.content);
+        content.animate().cancel();
+        ambient.animate().cancel();
+        if (animate && !reducedMotion) {
+            content.animate().alpha(1f).setDuration(260).start();
+            ambient.animate().alpha(ambientAlphaBeforeFade).setDuration(260).start();
+        } else {
+            content.setAlpha(1f);
+            ambient.setAlpha(ambientAlphaBeforeFade);
+        }
+        restartIdleClock();
+    }
+
     private void makeIconOnly(TextView pill) {
         pill.setContentDescription(pill.getText());
         pill.setText(null);
@@ -2955,6 +3601,21 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         View panel = getLayoutInflater().inflate(R.layout.popup_inputs, root, false);
         LinearLayout rows = panel.findViewById(R.id.rows);
         PopupWindow popup = glassPopup(panel, (int) (200 * density));
+        if (minimalHome) {
+            // The sleep timer leads the menu: 30, 60 or 90 minutes, or cancel the one that runs.
+            int left = SleepTimer.minutesLeft(this);
+            if (left > 0) {
+                addSettingsMenuRow(rows, popup, getString(R.string.sleep_menu_cancel) + "  \u00B7  "
+                        + getString(R.string.sleep_left, left), () -> { SleepTimer.set(this, 0); updateSleepLine(); });
+            }
+            for (int minutes : new int[]{30, 60, 90}) {
+                addSettingsMenuRow(rows, popup, getString(R.string.sleep_menu_minutes, minutes), () -> {
+                    SleepTimer.set(this, minutes);
+                    updateSleepLine();
+                    if (!SleepService.isOn()) Toast.makeText(this, R.string.sleep_needs_service, Toast.LENGTH_LONG).show();
+                });
+            }
+        }
         if (!launcherSettingsButton) addSettingsMenuRow(rows, popup, R.string.launcher_settings, () -> startActivityForResult(
                 new Intent(this, LauncherSettingsActivity.class), LAUNCHER_SETTINGS_REQUEST));
         if (moduleCards) addSettingsMenuRow(rows, popup, R.string.module_cards, this::showModuleCards);
@@ -3023,6 +3684,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     }
 
     private void addSettingsMenuRow(LinearLayout rows, PopupWindow popup, int title, Runnable action) {
+        addSettingsMenuRow(rows, popup, getString(title), action);
+    }
+
+    private void addSettingsMenuRow(LinearLayout rows, PopupWindow popup, CharSequence title, Runnable action) {
         View row = getLayoutInflater().inflate(R.layout.item_input, rows, false);
         row.findViewById(R.id.icon).setVisibility(View.GONE);
         row.findViewById(R.id.dot).setVisibility(View.GONE);

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- minimal_home's settings icon: a fine eight-tooth gear with an open centre. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M19.83,9.58 L22.45,10.21 L22.45,13.79 L19.83,14.42 L19.25,15.83 L20.66,18.12 L18.12,20.66 L15.83,19.25 L14.42,19.83 L13.79,22.45 L10.21,22.45 L9.58,19.83 L8.17,19.25 L5.88,20.66 L3.34,18.12 L4.75,15.83 L4.17,14.42 L1.55,13.79 L1.55,10.21 L4.17,9.58 L4.75,8.17 L3.34,5.88 L5.88,3.34 L8.17,4.75 L9.58,4.17 L10.21,1.55 L13.79,1.55 L14.42,4.17 L15.83,4.75 L18.12,3.34 L20.66,5.88 L19.25,8.17 Z M12,8.6 A3.4,3.4 0 1 0 12,15.4 A3.4,3.4 0 1 0 12,8.6 Z" />
+</vector>

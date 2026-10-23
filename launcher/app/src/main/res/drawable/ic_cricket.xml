@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- minimal_home's cricket line: a ball with its seam. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="18dp" android:height="18dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.6" android:strokeLineCap="round"
+        android:pathData="M12,3 A9,9 0 1 1 11.99,3 Z M7.5,4.6 C10.8,8.4 10.8,15.6 7.5,19.4 M16.5,4.6 C13.2,8.4 13.2,15.6 16.5,19.4" />
+</vector>

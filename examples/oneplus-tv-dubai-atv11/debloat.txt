@@ -1,0 +1,30 @@
+# OnePlus TV (model D00, codename Dubai), Android TV 11 (API 30), firmware RTM1.210315.027, MediaTek mt5867, ~0.9 GB RAM
+# Live TV app: com.heytap.tv.livetv. Stock launcher com.google.android.tvlauncher is disabled by launcher/build-and-install.sh.
+#
+# Apply:   TV_HOST=<tv ip> tools/disable.sh examples/oneplus-tv-dubai-atv11/debloat.txt
+# Undo:    TV_HOST=<tv ip> tools/restore.sh examples/oneplus-tv-dubai-atv11/debloat.txt
+# Kept by choice: Google Assistant (katniss), Chromecast (mediashell), HeyTap File Browser, streaming apps.
+# Left alone: tvinput/tv.service/livetv/tvapiservice (HDMI, #321), partnercustomizer, factory apps, oprcupgradeservice.
+
+# Telemetry and diagnostics
+com.google.android.feedback
+com.heytap.tv.remotediagnosing
+
+# Auto-installs and OnePlus content
+android.autoinstalls.config.OnePlus
+com.oneplus.tv.launcher
+com.google.android.tvrecommendations
+
+# OnePlus extras (off by choice)
+oneplus.smarthome
+com.heytap.tv.assistant.oneplus
+com.heytap.tv.btspeaker
+com.heytap.optvmiracastservice
+
+# Screensavers (launcher brings its own Clock screensaver)
+com.google.android.backdrop
+com.oneplus.tv.screensaver
+
+# User apps (off by choice)
+com.internet.tvbrowser
+com.app.bluesun

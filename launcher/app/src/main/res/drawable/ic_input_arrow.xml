@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- minimal_home's Inputs icon: an arrow going into a box. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="22dp" android:height="22dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round"
+        android:pathData="M13,4 H18 A2,2 0 0 1 20,6 V18 A2,2 0 0 1 18,20 H13 M3,12 H14 M10,8 L14,12 L10,16" />
+</vector>
