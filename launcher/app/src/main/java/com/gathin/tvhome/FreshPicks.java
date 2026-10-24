@@ -239,6 +239,14 @@ final class FreshPicks {
         return prefix + Integer.toHexString(title.trim().toLowerCase(java.util.Locale.ROOT).hashCode());
     }
 
+    /** True when a colour scene of this title is saved (this week's, today's or kept). */
+    static boolean hasScene(Context ctx, String key) {
+        for (File f : new File[]{dir(ctx), DailyMoods.dir(ctx), kept(ctx)}) {
+            if (new File(f, key + "-scene.jpg").isFile()) return true;
+        }
+        return false;
+    }
+
     /** Pictures of fresh and daily titles Continue watching still shows after they left their set. */
     static File kept(Context ctx) {
         return new File(ctx.getFilesDir(), "kept");
@@ -427,9 +435,14 @@ final class FreshPicks {
         File folder = key.startsWith(PREFIX) ? dir(ctx) : key.startsWith(DailyMoods.PREFIX) ? DailyMoods.dir(ctx) : null;
         if (folder != null) {
             // This week's or today's set first, then the copies Continue watching kept of titles that have left it.
+            // A colour scene anywhere wins over a black-and-white backdrop for "scenes".
+            if (kind.equals("scenes")) {
+                for (File f : new File[]{folder, kept(ctx)}) {
+                    File colour = new File(f, key + "-scene.jpg");
+                    if (colour.isFile()) return new FileInputStream(colour);
+                }
+            }
             for (File f : new File[]{folder, kept(ctx)}) {
-                File colour = new File(f, key + "-scene.jpg");
-                if (kind.equals("scenes") && colour.isFile()) return new FileInputStream(colour);
                 File file = new File(f, key + end);
                 if (file.isFile()) return new FileInputStream(file);
             }

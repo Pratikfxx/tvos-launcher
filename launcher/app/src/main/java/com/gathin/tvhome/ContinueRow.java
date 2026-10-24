@@ -90,7 +90,8 @@ final class ContinueRow extends LinearLayout {
         strip.removeAllViews();
         // Titles whose pictures are gone are looked up once by name; the row is rebuilt when they arrive.
         for (ContinueStore.Item it : items) {
-            if (scene(it.key) != null) continue;
+            // Colour wants the colour scene: a title with only its black-and-white backdrop is looked up too.
+            if (scene(it.key) != null && (!Appearance.colour(activity) || FreshPicks.hasScene(activity, it.key))) continue;
             android.content.Context app = activity.getApplicationContext();
             new Thread(() -> {
                 if (FreshPicks.fetchKept(app, it.key, it.title)) {
