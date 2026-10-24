@@ -180,6 +180,12 @@ final class DailyMoods {
 
     /** Today's moods as {name, color, titles: [{key, title, package, link}]}, empty when there are none. */
     private static List<JSONObject> cached;
+
+    /** NightlyCleanup: let the parsed moods go; the next caller reads the file again. */
+    static synchronized void dropCache() {
+        cached = null;
+        cachedStamp = "";
+    }
     private static String cachedStamp = "";
 
     /** Read once and kept until the file changes (see FreshPicks.load); callers only read what it returns. */

@@ -233,6 +233,12 @@ final class Config {
     boolean festiveSkin;
     /** Banners for followed cricket matches over any app (cricket_alerts). */
     boolean cricketAlerts;
+    /** Medium live scorecard on Home while a followed match is in play (match_day). */
+    boolean matchDay;
+    /** 11 pm to 6 am: volume cap, darker wallpaper, sleep hint (night_mode). */
+    boolean nightMode;
+    /** 4 am cleanup of background apps (nightly_cleanup). */
+    boolean nightlyCleanup;
     /** minimal_home: the profile panel's name (config.xml, profile_name). */
     String profileName = "";
 
@@ -572,6 +578,9 @@ final class Config {
         cfg.moodDeck = res.getBoolean(R.bool.mood_deck);
         cfg.festiveSkin = res.getBoolean(R.bool.festive_skin);
         cfg.cricketAlerts = res.getBoolean(R.bool.cricket_alerts);
+        cfg.matchDay = res.getBoolean(R.bool.match_day);
+        cfg.nightMode = res.getBoolean(R.bool.night_mode);
+        cfg.nightlyCleanup = res.getBoolean(R.bool.nightly_cleanup);
         cfg.profileName = res.getString(R.string.profile_name).trim();
         cfg.weatherLongitude = res.getString(R.string.weather_longitude).trim();
         if (json != null) {
@@ -591,6 +600,9 @@ final class Config {
             cfg.moodDeck = bool(json, "mood_deck", cfg.moodDeck);
             cfg.festiveSkin = bool(json, "festive_skin", cfg.festiveSkin);
             cfg.cricketAlerts = bool(json, "cricket_alerts", cfg.cricketAlerts);
+            cfg.matchDay = bool(json, "match_day", cfg.matchDay);
+            cfg.nightMode = bool(json, "night_mode", cfg.nightMode);
+            cfg.nightlyCleanup = bool(json, "nightly_cleanup", cfg.nightlyCleanup);
             cfg.profileName = string(json, "profile_name", cfg.profileName).trim();
             cfg.weatherLatitude = string(json, "weather_latitude", cfg.weatherLatitude).trim();
             cfg.weatherLongitude = string(json, "weather_longitude", cfg.weatherLongitude).trim();

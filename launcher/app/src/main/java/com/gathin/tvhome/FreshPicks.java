@@ -397,6 +397,12 @@ final class FreshPicks {
 
     /** This week's picks as {key -> {title, package, link}} in order, empty when there are none. */
     private static LinkedHashMap<String, JSONObject> cached;
+
+    /** NightlyCleanup: let the parsed picks go; the next caller reads the file again. */
+    static synchronized void dropCache() {
+        cached = null;
+        cachedStamp = "";
+    }
     private static String cachedStamp = "";
 
     /**

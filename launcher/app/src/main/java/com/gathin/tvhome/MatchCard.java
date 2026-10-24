@@ -73,6 +73,15 @@ final class MatchCard extends FrameLayout {
     /** Unselected the card is one line ("LIVE · IND 145/3 (18.2 ov) · AUS"); selected it opens up to the full card. */
     private String fullKicker = "", compactLine = "";
     private boolean expanded;
+    /**
+     * Match-day mode (match_day): while play is live the card stays open to a medium scorecard (both teams'
+     * scores) even unselected; selected it opens fully. At a break it is one line again.
+     */
+    private boolean matchDayOn, matchDay;
+
+    void setMatchDayMode(boolean on) {
+        matchDayOn = on;
+    }
 
     MatchCard(Activity activity, Host host) {
         super(activity);
@@ -164,6 +173,7 @@ final class MatchCard extends FrameLayout {
             return;
         }
         fullKicker = m.kicker;
+        matchDay = matchDayOn && m.paused == null;
         // At a break the card says so ("Stumps · Day 1") with a grey dot; "Live" and the red dot only while play is on.
         StringBuilder line = new StringBuilder(m.paused != null ? m.paused : activity.getString(R.string.match_live));
         ((GradientDrawable) dot.getBackground()).setColor(m.paused != null ? 0xFF8A8A8E : 0xFFFF3B3B);
@@ -172,7 +182,6 @@ final class MatchCard extends FrameLayout {
             if (!TextUtils.isEmpty(t.score)) line.append(' ').append(t.score.replace("  ", " "));
         }
         compactLine = line.toString();
-        kicker.setText(expanded ? fullKicker : compactLine);
         summary.setText(m.summary == null ? "" : m.summary);
         summary.setVisibility(!expanded || TextUtils.isEmpty(m.summary) ? GONE : VISIBLE);
         rows.removeAllViews();
@@ -191,6 +200,7 @@ final class MatchCard extends FrameLayout {
             lp.topMargin = dp(4);
             rows.addView(row, lp);
         }
+        setExpanded(hasFocus());   // match-day's medium card, or one line, for the new score
         if (getVisibility() != VISIBLE) {
             setAlpha(0f);
             setVisibility(VISIBLE);
@@ -202,21 +212,31 @@ final class MatchCard extends FrameLayout {
 
     /** One line when not selected; the teams, the state of play and "Watch on JioHotstar" when selected. */
     private void setExpanded(boolean on) {
+        boolean was = expanded;
         expanded = on;
-        kicker.setText(on ? fullKicker : compactLine);
-        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, on ? 11 : 13);
-        kicker.setAllCaps(on);
-        kicker.setLetterSpacing(on ? 0.16f : 0.02f);
-        kicker.setTextColor(on ? 0xB3FFFFFF : 0xE6FFFFFF);
-        int detail = on ? VISIBLE : GONE;
-        rows.setVisibility(detail);
-        watch.setVisibility(detail);
+        boolean medium = !on && matchDay;
+        boolean open = on || medium;
+        kicker.setText(open ? fullKicker : compactLine);
+        kicker.setTextSize(TypedValue.COMPLEX_UNIT_SP, open ? 11 : 13);
+        kicker.setAllCaps(open);
+        kicker.setLetterSpacing(open ? 0.16f : 0.02f);
+        kicker.setTextColor(open ? 0xB3FFFFFF : 0xE6FFFFFF);
+        rows.setVisibility(open ? VISIBLE : GONE);
+        // The medium card keeps the scores a size smaller, so it fits under the clock's weather lines.
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            ViewGroup row = (ViewGroup) rows.getChildAt(i);
+            for (int k = 0; k < row.getChildCount(); k++) {
+                TextView t = (TextView) row.getChildAt(k);
+                if (t.getTextSize() > dp(16)) t.setTextSize(TypedValue.COMPLEX_UNIT_SP, on ? 24 : 18);
+            }
+        }
+        watch.setVisibility(on ? VISIBLE : GONE);
         summary.setVisibility(on && !TextUtils.isEmpty(summary.getText()) ? VISIBLE : GONE);
         ViewGroup.LayoutParams lp = column.getLayoutParams();
-        lp.width = on ? dp(380) : ViewGroup.LayoutParams.WRAP_CONTENT;
+        lp.width = on ? dp(380) : medium ? dp(300) : ViewGroup.LayoutParams.WRAP_CONTENT;
         column.setLayoutParams(lp);
-        setPadding(dp(on ? 18 : 14), dp(on ? 14 : 9), dp(on ? 18 : 16), dp(on ? 14 : 9));
-        if (on) {
+        setPadding(dp(open ? 18 : 14), dp(open ? 12 : 9), dp(open ? 18 : 16), dp(open ? 12 : 9));
+        if (on && !was) {
             setAlpha(0.6f);
             animate().alpha(1f).setDuration(200).start();
         }

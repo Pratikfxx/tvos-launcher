@@ -173,6 +173,8 @@
     <string name="appearance_mono">Mono</string>
     <string name="appearance_colour">Colour</string>
     <string name="appearance_auto">Auto</string>
+    <string name="night_line">Night mode \u00B7 sleep timer in \u2699 settings</string>
+    <string name="night_volume">Night mode: volume lowered to 40%</string>
     <string name="tonight_kicker">Tonight \u00B7 %1$s</string>
     <string name="tonight_hint">%1$d / %2$d   \u2192 next pick  \u00B7  OK play  \u00B7  \u2190 Discover</string>
     <string name="mood_carousel">\u2039  %1$d / %2$d  \u203A     \u2191 \u2193 category  \u00B7  \u2192 new pick  \u00B7  OK play  \u00B7  Back</string>

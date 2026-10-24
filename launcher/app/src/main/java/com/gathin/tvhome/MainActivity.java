@@ -181,6 +181,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     private boolean colourMode;
     /** cricket_alerts with something in cricket_follow. */
     private boolean cricketAlerts;
+    /** night_mode, and whether Home is in it now. */
+    private boolean nightMode, nightNow;
     private final Runnable showIdleClock = () -> {
         if (minimalHome) fadeToWallpaper();
         else startActivity(new Intent(this, ClockActivity.class));
@@ -427,6 +429,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
         Config cfg = Config.load(this);
         cricketAlerts = cfg.cricketAlerts && !cfg.cricketFollow.isEmpty();
+        nightMode = cfg.nightMode;
+        if (cfg.nightlyCleanup) NightlyCleanup.arm(this);
         appLibrarySelection = cfg.appLibrarySelection;
         // restore_key_services: after a force stop, put back the remote's accessibility helpers that Android took
         // off the list (needs WRITE_SECURE_SETTINGS, granted by build-and-install with RESTORE_KEY_SERVICES=1).
@@ -595,6 +599,7 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                 });
                 // The card above the dock shows what plays; the line under the clock is left to cricket.
                 matchCard = new MatchCard(this, this);
+                matchCard.setMatchDayMode(cfg.matchDay);
                 FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
                 mlp.setMarginStart(Math.round(64 * density));
@@ -1123,6 +1128,7 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         if (minimalHome) applyAppearance();
         // Cricket alerts keep themselves going while a followed match is on; Home starts the first check.
         if (minimalHome && cricketAlerts) CricketAlerts.arm(this, 30_000L);
+        if (minimalHome) applyNight();
         openMorningDiscover();
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
         switch (tileRefresh.onResume(packagesChangedSinceRebuild())) {
@@ -3069,6 +3075,30 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     @Override
     public void onAppearanceChanged() {
         applyAppearance();
+    }
+
+    /**
+     * night_mode, read on every return to Home: from 11 pm to 6 am the volume comes down to 40% if it is higher
+     * (once a night), the wallpaper darkens, and the clock panel points at the sleep timer.
+     */
+    private void applyNight() {
+        int hour = java.time.LocalTime.now().getHour();
+        boolean night = nightMode && (hour >= 23 || hour < 6);
+        View wall = root.getChildAt(0);
+        if (wall instanceof ImageView) wall.setAlpha(night ? 0.55f : 1f);
+        if (clockPanel != null) clockPanel.setNight(night ? getString(R.string.night_line) : null);
+        if (night && !nightNow) {
+            android.media.AudioManager audio = getSystemService(android.media.AudioManager.class);
+            if (audio != null) {
+                int max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+                int cap = Math.round(max * 0.4f);
+                if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) > cap) {
+                    audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, cap, android.media.AudioManager.FLAG_SHOW_UI);
+                    Toast.makeText(this, R.string.night_volume, Toast.LENGTH_LONG).show();
+                }
+            }
+        }
+        nightNow = night;
     }
 
     /**

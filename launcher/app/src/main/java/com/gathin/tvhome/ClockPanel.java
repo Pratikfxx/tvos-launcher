@@ -28,7 +28,7 @@ import java.util.Locale;
 final class ClockPanel extends LinearLayout {
 
     private final float density;
-    private final TextView date, temp, condition, range;
+    private final TextView date, temp, condition, range, night;
     private final ImageView icon;
     private final LinearLayout chips, weatherRow;
 
@@ -63,7 +63,16 @@ final class ClockPanel extends LinearLayout {
 
         chips = new LinearLayout(ctx);
         addView(chips, top(14));
+        night = label(12, 0xB3C8B8FF, R.font.outfit_medium);
+        night.setVisibility(GONE);
+        addView(night, top(10));
         showDate();
+    }
+
+    /** Night mode's line under the weather, or none. */
+    void setNight(String line) {
+        night.setText(line == null ? "" : line);
+        night.setVisibility(line == null ? GONE : VISIBLE);
     }
 
     /** The date, and the next festival within six weeks. Called on every fill and when Home comes back. */

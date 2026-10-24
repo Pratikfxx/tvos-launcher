@@ -447,6 +447,12 @@
     <!-- With cricket_follow: a banner over any app when a followed match starts, a wicket falls, a break starts or
          play resumes, and the result. Checks ESPN every 3 minutes only while such a match is on. -->
     <bool name="cricket_alerts">true</bool>
+    <!-- With cricket_follow: while a followed match is in play, the match card stays open to a medium scorecard. -->
+    <bool name="match_day">true</bool>
+    <!-- 11 pm to 6 am: Home lowers the volume to 40% if it is higher, darkens the wallpaper and points at the sleep timer. -->
+    <bool name="night_mode">true</bool>
+    <!-- About 4 am: background apps are let go (killBackgroundProcesses) and the launcher drops its caches. -->
+    <bool name="nightly_cleanup">true</bool>
     <!-- With minimal_home: the name on the profile panel; its first letter is the avatar until a theme brings a
          profile.jpg. Empty shows a plain person outline. -->
     <string name="profile_name" translatable="false"></string>
