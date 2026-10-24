@@ -3087,12 +3087,30 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             o.inMutable = true;
             Bitmap scene = BitmapFactory.decodeStream(in, null, o);
             if (scene != null) {
-                // A light dim only: Home's own shade (dark at the top and bottom) already keeps the text readable.
-                new android.graphics.Canvas(scene).drawColor(0x26000000);
+                // Dimmed by its own brightness: a dark scene keeps its colour (15%), a bright one is brought down to
+                // where the white clock and text over it still read (up to 60%).
+                new android.graphics.Canvas(scene).drawColor(sceneDim(scene) << 24);
                 wallpaperPlayer.showOverride(scene);
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /** The black overlay's alpha (0-255) that brings this picture's average brightness down to about a third. */
+    static int sceneDim(Bitmap b) {
+        int step = Math.max(1, Math.min(b.getWidth(), b.getHeight()) / 24);
+        double sum = 0;
+        int n = 0;
+        for (int y = step / 2; y < b.getHeight(); y += step) {
+            for (int x = step / 2; x < b.getWidth(); x += step) {
+                int c = b.getPixel(x, y);
+                sum += (0.299 * ((c >> 16) & 0xFF) + 0.587 * ((c >> 8) & 0xFF) + 0.114 * (c & 0xFF)) / 255.0;
+                n++;
+            }
+        }
+        double lum = n == 0 ? 0.3 : sum / n;
+        double dim = lum <= 0 ? 0.15 : Math.max(0.15, Math.min(0.6, 1 - 0.32 / lum));
+        return (int) Math.round(dim * 255);
     }
 
     /**
