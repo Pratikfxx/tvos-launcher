@@ -2992,7 +2992,9 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     public void onDiscoverMoving(boolean opening) {
         float shift = opening ? 70 * density : 0f;
         // Translation only: the cards' own alpha fades keep running (a new property animation leaves the others alone).
-        for (View v : new View[]{findViewById(R.id.content), matchCard, nowPlayingCard, continueRow, musicWidget, tonightPick, clockPanel}) {
+        // Not the clock panel: it is placed with setX (which is its translation), so animating that offset back to 0
+        // moved it to the screen's edge. Discover covers it while open anyway.
+        for (View v : new View[]{findViewById(R.id.content), matchCard, nowPlayingCard, continueRow, musicWidget, tonightPick}) {
             if (v == null) continue;
             if (reducedMotion || !animations) v.setTranslationX(shift);
             else v.animate().translationX(shift).setDuration(opening ? 340 : 380)
