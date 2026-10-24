@@ -102,7 +102,9 @@
     <string name="reorder_not_saved">Couldn\'t save the new order</string>
     <string name="app_library">App library</string>
     <string name="sleep_service_name">Home screen helper</string>
-    <string name="sleep_service_description">Lets the home screen\'s sleep timer switch the TV off, and opens the show you spun once you pick a profile. It notices only OK and Back presses; it reads nothing on screen.</string>
+    <string name="sleep_service_description">Lets the home screen\'s sleep timer switch the TV off, and opens the show you spun once you pick a profile. It notices remote presses and which app is in front (for Listen mode: hold Down in YouTube to turn the picture off while it plays); it reads nothing on screen.</string>
+    <string name="listen_hint">Listen mode  \u00B7  any button brings the picture back</string>
+    <string name="listen_playing">Playing on YouTube</string>
     <string name="sleep_warning">The TV switches off in 1 minute (sleep timer)</string>
     <string name="sleep_needs_service">Sleep timer: turn on \u201cHome screen helper\u201d in Settings \u203a Accessibility so it can switch the TV off</string>
     <string name="sleep_menu_off">Sleep timer: off</string>

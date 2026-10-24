@@ -18,18 +18,26 @@ public class SleepService extends AccessibilityService {
 
     private static SleepService running;
 
+    /** Listen mode: a black screen over YouTube while it keeps playing (hold Down there for a second). */
+    private ListenMode listen;
+
     @Override
     protected void onServiceConnected() {
         running = this;
+        listen = new ListenMode(this);
     }
 
     @Override
     public boolean onUnbind(android.content.Intent intent) {
         running = null;
+        if (listen != null) listen.hide();
         return super.onUnbind(intent);
     }
 
-    @Override public void onAccessibilityEvent(AccessibilityEvent event) { }
+    @Override
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (listen != null && event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) listen.frontApp(event.getPackageName());
+    }
 
     // ---- continue past a profile picker ------------------------------------------------------------
 
@@ -51,6 +59,7 @@ public class SleepService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent event) {
+        if (listen != null && listen.onKey(event)) return true;
         if (pendingLink == null || event.getAction() != KeyEvent.ACTION_UP) return false;
         int code = event.getKeyCode();
         if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_HOME) {
