@@ -3067,68 +3067,13 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     }
 
     /**
-     * Appearance Mono or Colour, read on every return to Home (Auto changes with the hour): brand-colour logos and
-     * glow, and Tonight's pick's scene in colour as the wallpaper, dimmed so Home reads over it; Mono puts the
-     * theme's black-and-white look back.
+     * Appearance Mono or Colour, read on every return to Home (Auto changes with the hour): brand-colour logos, glow
+     * and scenes. The theme's wallpaper stays in both (the owner keeps the throne picture).
      */
     private void applyAppearance() {
         colourMode = Appearance.colour(this);
         adapter.setColour(colourMode);
-        if (!colourMode) {
-            wallpaperPlayer.clearOverride();
-            return;
-        }
-        String key = tonightPick != null ? tonightPick.currentKey() : null;
-        if (key == null) key = nextWallScene();
-        if (key == null) return;
-        try (java.io.InputStream in = FreshPicks.open(this, "scenes", key)) {
-            BitmapFactory.Options o = new BitmapFactory.Options();
-            o.inPreferredConfig = Bitmap.Config.RGB_565;
-            o.inMutable = true;
-            Bitmap scene = BitmapFactory.decodeStream(in, null, o);
-            if (scene != null) {
-                // Dimmed by its own brightness: a dark scene keeps its colour (15%), a bright one is brought down to
-                // where the white clock and text over it still read (up to 60%).
-                new android.graphics.Canvas(scene).drawColor(sceneDim(scene) << 24);
-                wallpaperPlayer.showOverride(scene);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    /** The black overlay's alpha (0-255) that brings this picture's average brightness down to about a third. */
-    static int sceneDim(Bitmap b) {
-        int step = Math.max(1, Math.min(b.getWidth(), b.getHeight()) / 24);
-        double sum = 0;
-        int n = 0;
-        for (int y = step / 2; y < b.getHeight(); y += step) {
-            for (int x = step / 2; x < b.getWidth(); x += step) {
-                int c = b.getPixel(x, y);
-                sum += (0.299 * ((c >> 16) & 0xFF) + 0.587 * ((c >> 8) & 0xFF) + 0.114 * (c & 0xFF)) / 255.0;
-                n++;
-            }
-        }
-        double lum = n == 0 ? 0.3 : sum / n;
-        double dim = lum <= 0 ? 0.15 : Math.max(0.15, Math.min(0.6, 1 - 0.32 / lum));
-        return (int) Math.round(dim * 255);
-    }
-
-    /**
-     * Appearance Colour without Tonight's pick: the wallpaper walks through today's curations and this week's fresh
-     * picks, one scene further each time Home comes back (or the look is switched).
-     */
-    private String nextWallScene() {
-        List<String> keys = new ArrayList<>();
-        for (org.json.JSONObject m : DailyMoods.load(this)) {
-            org.json.JSONArray ts = m.optJSONArray("titles");
-            for (int i = 0; ts != null && i < ts.length(); i++) keys.add(ts.optJSONObject(i).optString("key"));
-        }
-        keys.addAll(FreshPicks.load(this).keySet());
-        if (keys.isEmpty()) return null;
-        android.content.SharedPreferences p = getSharedPreferences("appearance", MODE_PRIVATE);
-        int at = Math.floorMod(p.getInt("wall_at", -1) + 1, keys.size());
-        p.edit().putInt("wall_at", at).apply();
-        return keys.get(at);
+        wallpaperPlayer.clearOverride();
     }
 
     @Override
