@@ -231,6 +231,8 @@ final class Config {
     boolean moodDeck;
     /** Festival skins on Home around festivals (festive_skin). */
     boolean festiveSkin;
+    /** Banners for followed cricket matches over any app (cricket_alerts). */
+    boolean cricketAlerts;
     /** minimal_home: the profile panel's name (config.xml, profile_name). */
     String profileName = "";
 
@@ -569,6 +571,7 @@ final class Config {
         cfg.richClock = res.getBoolean(R.bool.rich_clock);
         cfg.moodDeck = res.getBoolean(R.bool.mood_deck);
         cfg.festiveSkin = res.getBoolean(R.bool.festive_skin);
+        cfg.cricketAlerts = res.getBoolean(R.bool.cricket_alerts);
         cfg.profileName = res.getString(R.string.profile_name).trim();
         cfg.weatherLongitude = res.getString(R.string.weather_longitude).trim();
         if (json != null) {
@@ -587,6 +590,7 @@ final class Config {
             cfg.richClock = bool(json, "rich_clock", cfg.richClock);
             cfg.moodDeck = bool(json, "mood_deck", cfg.moodDeck);
             cfg.festiveSkin = bool(json, "festive_skin", cfg.festiveSkin);
+            cfg.cricketAlerts = bool(json, "cricket_alerts", cfg.cricketAlerts);
             cfg.profileName = string(json, "profile_name", cfg.profileName).trim();
             cfg.weatherLatitude = string(json, "weather_latitude", cfg.weatherLatitude).trim();
             cfg.weatherLongitude = string(json, "weather_longitude", cfg.weatherLongitude).trim();

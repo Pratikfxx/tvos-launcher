@@ -91,6 +91,61 @@ public class SleepService extends AccessibilityService {
         return s != null && s.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN);
     }
 
+    /**
+     * A banner at the top right over any app for a few seconds (CricketAlerts): an accessibility overlay that takes
+     * no focus and no keys. False when the helper is off, so the caller falls back to a toast.
+     */
+    static boolean banner(String title, String text) {
+        SleepService s = running;
+        if (s == null) return false;
+        float d = s.getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout card = new android.widget.LinearLayout(s);
+        card.setOrientation(android.widget.LinearLayout.VERTICAL);
+        card.setPadding(Math.round(18 * d), Math.round(12 * d), Math.round(22 * d), Math.round(12 * d));
+        android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+        bg.setColor(0xE6101012);
+        bg.setCornerRadius(16 * d);
+        bg.setStroke(Math.max(1, Math.round(d)), 0x33FFFFFF);
+        card.setBackground(bg);
+        android.widget.TextView t1 = new android.widget.TextView(s);
+        t1.setText(title);
+        t1.setTextColor(0xFFFF5A5A);
+        t1.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12);
+        t1.setAllCaps(true);
+        t1.setLetterSpacing(0.14f);
+        t1.setTypeface(s.getResources().getFont(R.font.outfit_medium));
+        card.addView(t1);
+        android.widget.TextView t2 = new android.widget.TextView(s);
+        t2.setText(text);
+        t2.setTextColor(0xFFFFFFFF);
+        t2.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 17);
+        t2.setTypeface(s.getResources().getFont(R.font.outfit_regular));
+        card.addView(t2);
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT, android.view.WindowManager.LayoutParams.WRAP_CONTENT,
+                android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                android.graphics.PixelFormat.TRANSLUCENT);
+        lp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
+        lp.x = Math.round(32 * d);
+        lp.y = Math.round(28 * d);
+        android.view.WindowManager wm = s.getSystemService(android.view.WindowManager.class);
+        try {
+            wm.addView(card, lp);
+        } catch (Exception e) {
+            return false;
+        }
+        card.setAlpha(0f);
+        card.animate().alpha(1f).setDuration(250).start();
+        card.postDelayed(() -> card.animate().alpha(0f).setDuration(300).withEndAction(() -> {
+            try {
+                wm.removeView(card);
+            } catch (Exception ignored) {
+            }
+        }).start(), 7000);
+        return true;
+    }
+
     static boolean isOn() {
         return running != null;
     }

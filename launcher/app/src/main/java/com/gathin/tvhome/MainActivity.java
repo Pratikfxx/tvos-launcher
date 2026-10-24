@@ -179,6 +179,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     private int matchCompactHeight;
     /** Appearance: Colour (brand logos, colour glow and scenes, live wallpaper) or Mono. */
     private boolean colourMode;
+    /** cricket_alerts with something in cricket_follow. */
+    private boolean cricketAlerts;
     private final Runnable showIdleClock = () -> {
         if (minimalHome) fadeToWallpaper();
         else startActivity(new Intent(this, ClockActivity.class));
@@ -424,6 +426,7 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         density = getResources().getDisplayMetrics().density;
         // config.xml, overlaid by config.json from a pushed theme (see Config and tools/theme.sh).
         Config cfg = Config.load(this);
+        cricketAlerts = cfg.cricketAlerts && !cfg.cricketFollow.isEmpty();
         appLibrarySelection = cfg.appLibrarySelection;
         // restore_key_services: after a force stop, put back the remote's accessibility helpers that Android took
         // off the list (needs WRITE_SECURE_SETTINGS, granted by build-and-install with RESTORE_KEY_SERVICES=1).
@@ -1118,6 +1121,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             placeTonightPick();
         }
         if (minimalHome) applyAppearance();
+        // Cricket alerts keep themselves going while a followed match is on; Home starts the first check.
+        if (minimalHome && cricketAlerts) CricketAlerts.arm(this, 30_000L);
         openMorningDiscover();
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
         switch (tileRefresh.onResume(packagesChangedSinceRebuild())) {
@@ -3073,7 +3078,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     private void applyAppearance() {
         colourMode = Appearance.colour(this);
         adapter.setColour(colourMode);
-        wallpaperPlayer.clearOverride();
+        // The theme's colour picture (wallpapers/colour.jpg) when it has one; otherwise the same wallpaper in both.
+        if (!colourMode || !wallpaperPlayer.showColour()) wallpaperPlayer.clearOverride();
     }
 
     @Override
