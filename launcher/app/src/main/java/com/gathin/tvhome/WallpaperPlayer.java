@@ -139,10 +139,30 @@ final class WallpaperPlayer {
         displayed = "";
     }
 
+    /**
+     * Appearance Colour: the theme's colour picture (wallpapers/colour.jpg, left out of the mood groups so Mono never
+     * shows it) in place of the rotation. False when the theme has none.
+     */
+    boolean showColour() {
+        for (File f : files) {
+            if (!f.getName().equalsIgnoreCase("colour.jpg")) continue;
+            if (overridden && displayedColour) return true;
+            Bitmap b = decode(f);
+            if (b == null) return false;
+            showOverride(b);
+            displayedColour = true;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean displayedColour;
+
     /** Back to the theme's pictures. */
     void clearOverride() {
         if (!overridden) return;
         overridden = false;
+        displayedColour = false;
         displayed = "";
         if (files.isEmpty()) {
             image.setImageDrawable(null);
