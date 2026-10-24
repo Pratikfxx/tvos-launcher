@@ -41,6 +41,9 @@ final class Sports {
         final List<Team> teams;
         final boolean followed;
 
+        /** ESPN's status line ("Stumps", "Tea", "Live"); a break keeps state "in" but nobody is playing. */
+        String status = "";
+
         Match(String league, String state, String summary, List<Team> teams, boolean followed) {
             this.league = league;
             this.state = state;
@@ -49,8 +52,9 @@ final class Sports {
             this.followed = followed;
         }
 
+        /** Play is on now: in progress and not at a break (stumps, lunch, tea, rain...). */
         boolean live() {
-            return "in".equals(state);
+            return "in".equals(state) && breakName(status) == null;
         }
     }
 
@@ -111,6 +115,20 @@ final class Sports {
         }
     }
 
+    /**
+     * A break in a game ESPN still calls in progress ("Stumps", "Lunch", "Tea", "Drinks", "Innings break", rain or
+     * bad light, a delay): its own words, or null when play is on.
+     */
+    static String breakName(String description) {
+        if (description == null) return null;
+        String d = description.toLowerCase(java.util.Locale.ROOT);
+        for (String b : new String[]{"stumps", "lunch", "tea", "dinner", "drinks", "innings break", "rain", "bad light",
+                "delay", "interrupt", "wet outfield", "break"}) {
+            if (d.contains(b)) return description.trim();
+        }
+        return null;
+    }
+
     /** Followed games first (live before the rest), then other live games; at most eight. */
     static List<Match> cricket(String json, List<String> follow) {
         if (json == null) return null;
@@ -142,6 +160,10 @@ final class Sports {
                     }
                     boolean followed = follows(abbrs, league, follow);
                     Match match = new Match(league, state, status.optString("summary"), teams, followed);
+                    match.status = status.getJSONObject("type").optString("description");
+                    if ("in".equals(state) && breakName(match.status) != null && !status.optString("session").isEmpty()) {
+                        match.status = match.status + "  \u00B7  " + status.optString("session").trim();
+                    }
                     if (followed) mine.add(match);
                     else if ("in".equals(state) && teams.size() == 2 && !teams.get(0).score.isEmpty()) live.add(match);
                 }

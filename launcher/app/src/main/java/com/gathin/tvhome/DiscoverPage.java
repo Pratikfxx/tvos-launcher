@@ -698,7 +698,9 @@ final class DiscoverPage extends FrameLayout {
         TextView league = label(10, 0x99FFFFFF, R.font.outfit_medium);
         league.setAllCaps(true);
         league.setLetterSpacing(0.14f);
-        league.setText(m.live() ? activity.getString(R.string.match_live) + "  ·  " + m.league : m.league);
+        String paused = "in".equals(m.state) ? Sports.breakName(m.status) : null;
+        league.setText(m.live() ? activity.getString(R.string.match_live) + "  ·  " + m.league
+                : paused != null ? m.status + "  ·  " + m.league : m.league);
         if (m.live()) {
             league.setCompoundDrawablesRelativeWithIntrinsicBounds(dot(0xFFFF3B3B), null, null, null);
             league.setCompoundDrawablePadding(dp(6));

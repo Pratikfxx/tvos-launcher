@@ -265,11 +265,14 @@ final class StatusLines {
                 JSONObject cls = comp.optJSONObject("class");
                 String kind = cls != null ? cls.optString("eventType") : "";
                 String session = status.optString("session").replaceAll("\\s+", " ").trim();
-                StringBuilder kicker = new StringBuilder(activity.getString(R.string.match_live));
+                String pause = Sports.breakName(status.getJSONObject("type").optString("description"));
+                StringBuilder kicker = new StringBuilder(pause != null ? pause : activity.getString(R.string.match_live));
                 if (!kind.isEmpty()) kicker.append("  \u00B7  ").append(kind);
                 if (!session.isEmpty()) kicker.append("  \u00B7  ").append(session);
                 else if (!league.isEmpty()) kicker.append("  \u00B7  ").append(league);
-                return new MatchCard.Match(kicker.toString(), status.optString("summary"), out);
+                MatchCard.Match match = new MatchCard.Match(kicker.toString(), status.optString("summary"), out);
+                if (pause != null) match.paused = session.isEmpty() ? pause : pause + "  \u00B7  " + session;
+                return match;
             }
         }
         return null;

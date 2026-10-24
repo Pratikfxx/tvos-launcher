@@ -52,6 +52,9 @@ final class MatchCard extends FrameLayout {
         final String kicker, summary;
         final List<Team> teams;
 
+        /** A break's name ("Stumps  ·  Day 1") while nobody is playing; null when play is live. */
+        String paused;
+
         Match(String kicker, String summary, List<Team> teams) {
             this.kicker = kicker;
             this.summary = summary;
@@ -161,7 +164,9 @@ final class MatchCard extends FrameLayout {
             return;
         }
         fullKicker = m.kicker;
-        StringBuilder line = new StringBuilder(activity.getString(R.string.match_live));
+        // At a break the card says so ("Stumps · Day 1") with a grey dot; "Live" and the red dot only while play is on.
+        StringBuilder line = new StringBuilder(m.paused != null ? m.paused : activity.getString(R.string.match_live));
+        ((GradientDrawable) dot.getBackground()).setColor(m.paused != null ? 0xFF8A8A8E : 0xFFFF3B3B);
         for (Team t : m.teams) {
             line.append("  \u00B7  ").append(t.abbr);
             if (!TextUtils.isEmpty(t.score)) line.append(' ').append(t.score.replace("  ", " "));
