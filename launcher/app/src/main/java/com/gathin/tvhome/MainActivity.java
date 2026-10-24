@@ -3078,8 +3078,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     }
 
     /**
-     * night_mode, read on every return to Home: from 11 pm to 6 am the volume comes down to 40% if it is higher
-     * (once a night), the wallpaper darkens, and the clock panel points at the sleep timer.
+     * night_mode, read on every return to Home: from 11 pm to 6 am the wallpaper darkens and the clock panel points
+     * at the sleep timer. The volume is left as it is (the owner's choice).
      */
     private void applyNight() {
         int hour = java.time.LocalTime.now().getHour();
@@ -3087,17 +3087,6 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         View wall = root.getChildAt(0);
         if (wall instanceof ImageView) wall.setAlpha(night ? 0.55f : 1f);
         if (clockPanel != null) clockPanel.setNight(night ? getString(R.string.night_line) : null);
-        if (night && !nightNow) {
-            android.media.AudioManager audio = getSystemService(android.media.AudioManager.class);
-            if (audio != null) {
-                int max = audio.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
-                int cap = Math.round(max * 0.4f);
-                if (audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) > cap) {
-                    audio.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, cap, android.media.AudioManager.FLAG_SHOW_UI);
-                    Toast.makeText(this, R.string.night_volume, Toast.LENGTH_LONG).show();
-                }
-            }
-        }
         nightNow = night;
     }
 
