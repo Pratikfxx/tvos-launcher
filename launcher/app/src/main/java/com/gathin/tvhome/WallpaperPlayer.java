@@ -126,6 +126,34 @@ final class WallpaperPlayer {
         }
     }
 
+    /** Appearance Colour: a picture of Home's own (Tonight's pick) instead of the theme's; rotation pauses. */
+    private boolean overridden;
+
+    void showOverride(Bitmap bitmap) {
+        if (bitmap == null) return;
+        overridden = true;
+        if (image.getParent() == null) {
+            root.addView(image, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        show(bitmap);
+        displayed = "";
+    }
+
+    /** Back to the theme's pictures. */
+    void clearOverride() {
+        if (!overridden) return;
+        overridden = false;
+        displayed = "";
+        if (files.isEmpty()) {
+            image.setImageDrawable(null);
+            return;
+        }
+        Bitmap first = decode(WallpaperRotation.find(playable(), preferences.getString("image", "")) != null
+                ? WallpaperRotation.find(playable(), preferences.getString("image", "")) : files.get(0));
+        if (first != null) show(first);
+        displayed = preferences.getString("image", "");
+    }
+
     void start() {
         active = true;
         update();
@@ -153,7 +181,7 @@ final class WallpaperPlayer {
     }
 
     void update() {
-        if (!active || closed || loading || files.isEmpty()) return;
+        if (!active || closed || loading || files.isEmpty() || overridden) return;
         String previous = preferences.getString("image", "");
         // A picture outside the time of day's group (the group changed) is replaced at once, not after the interval.
         List<File> playable = playable();

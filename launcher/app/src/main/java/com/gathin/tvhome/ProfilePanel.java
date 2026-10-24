@@ -40,13 +40,15 @@ final class ProfilePanel extends FrameLayout {
         void onPanelInputs();
         void onPanelLauncherSettings();
         void onPanelClosed();
+        /** The Appearance row changed Mono, Colour or Auto. */
+        void onAppearanceChanged();
     }
 
     private final Activity activity;
     private final Host host;
     private final float density;
     private final LinearLayout sheet, rows;
-    private TextView sleepValue;
+    private TextView sleepValue, appearanceValue;
     private boolean open;
 
     ProfilePanel(Activity activity, Host host, String name) {
@@ -75,13 +77,23 @@ final class ProfilePanel extends FrameLayout {
         rlp.topMargin = dp(28);
         sheet.addView(rows, rlp);
 
-        row(R.drawable.ic_picture, R.string.panel_picture, () -> openSystem(Settings.ACTION_DISPLAY_SETTINGS));
+        // Each row goes to its own page of the TV's Settings. Android TV firmware often leaves out the standard
+        // display and Bluetooth actions, so the TV Settings app's own pages are tried first.
+        row(R.drawable.ic_picture, R.string.panel_picture, () -> openFirst(
+                new Intent("com.android.settings.PICTURE_SETTINGS"), new Intent(Settings.ACTION_DISPLAY_SETTINGS)));
         row(R.drawable.ic_sound, R.string.panel_sound, () -> openSystem(Settings.ACTION_SOUND_SETTINGS));
         row(R.drawable.ic_wifi, R.string.panel_network, () -> openSystem(Settings.ACTION_WIFI_SETTINGS));
-        row(R.drawable.ic_bluetooth, R.string.panel_bluetooth, () -> openSystem(Settings.ACTION_BLUETOOTH_SETTINGS));
+        row(R.drawable.ic_bluetooth, R.string.panel_bluetooth, () -> openFirst(
+                new Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                new Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.accessories.AddAccessoryActivity")));
         row(R.drawable.ic_input_arrow, R.string.panel_inputs, () -> { close(); host.onPanelInputs(); });
         sleepValue = row(R.drawable.ic_sleep, R.string.panel_sleep, this::nextSleep);
         row(R.drawable.ic_apps, R.string.panel_apps, () -> openSystem(Settings.ACTION_MANAGE_APPLICATIONS_SETTINGS));
+        appearanceValue = row(R.drawable.ic_picture, R.string.panel_appearance, () -> {
+            Appearance.next(activity);
+            showAppearance();
+            host.onAppearanceChanged();
+        });
         row(R.drawable.ic_home_settings, R.string.panel_home, () -> { close(); host.onPanelLauncherSettings(); });
         row(R.drawable.ic_settings, R.string.panel_all, () -> openSystem(Settings.ACTION_SETTINGS));
         setOnClickListener(v -> close());
@@ -91,7 +103,7 @@ final class ProfilePanel extends FrameLayout {
     private TextView row(int icon, int title, Runnable action) {
         LinearLayout row = new LinearLayout(activity);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(11), dp(14), dp(11));
+        row.setPadding(dp(14), dp(10), dp(14), dp(10));
         row.setFocusable(true);
         row.setDefaultFocusHighlightEnabled(false);
         GradientDrawable focusBg = new GradientDrawable();
@@ -134,9 +146,28 @@ final class ProfilePanel extends FrameLayout {
         }
     }
 
+    private void showAppearance() {
+        appearanceValue.setText(Appearance.label(Appearance.get(activity)));
+    }
+
     private void showSleep() {
         int left = SleepTimer.minutesLeft(activity);
         sleepValue.setText(left > 0 ? activity.getString(R.string.sleep_left, left) : activity.getString(R.string.panel_off));
+    }
+
+    /** The first of these the TV can open; the TV's main Settings when none of them can. */
+    private void openFirst(Intent... candidates) {
+        close();
+        for (Intent i : candidates) {
+            if (i.resolveActivity(activity.getPackageManager()) == null) continue;
+            try {
+                activity.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                return;
+            } catch (Exception ignored) {
+                // not exported or refused: try the next one
+            }
+        }
+        activity.startActivity(SystemSettings.intent(activity, Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
     }
 
     private void openSystem(String action) {
@@ -155,6 +186,7 @@ final class ProfilePanel extends FrameLayout {
     void show() {
         open = true;
         showSleep();
+        showAppearance();
         setVisibility(VISIBLE);
         setAlpha(0f);
         animate().alpha(1f).setDuration(200).start();

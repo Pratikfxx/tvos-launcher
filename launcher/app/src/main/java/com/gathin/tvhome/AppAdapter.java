@@ -457,7 +457,8 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         h.card.setFocusable(true);
         h.name.setText(e.name);
         // The dock has no labels, unless always_show_names asks for them (DockDecoration then makes room in the band).
-        h.name.setVisibility(dockRow && position < dockSize && restNameAlpha == 0f && !minimal ? View.INVISIBLE : View.VISIBLE);
+        // minimal_home shows no names on Home at all (the logos say it); the app library keeps its own.
+        h.name.setVisibility(minimal || (dockRow && position < dockSize && restNameAlpha == 0f) ? View.INVISIBLE : View.VISIBLE);
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
         h.name.setAlpha(focused ? 1f : restNameAlpha);
         h.banner.setAlpha(minimal && !focused ? Holder.REST_ALPHA : 1f);
@@ -546,6 +547,9 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
         h.frost().setAlpha(h.card.isFocused() ? 255 : 0);
         h.card.setClipToOutline(false);
         h.card.setDefaultFocusHighlightEnabled(false);
+        if (colour) logo = brandTinted(logo, e);
+        // Bigger logos on Home: a quarter more of the tile, never past its edge.
+        height = Math.min(0.96f, height * LOGO_BOOST);
         h.banner.setImageDrawable(logo);
         h.banner.setVisibility(View.VISIBLE);
         h.icon.setVisibility(View.GONE);
@@ -810,6 +814,38 @@ public class AppAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
 
     float focusScale() {
         return !animations ? 1f : minimal ? 1.2f : advancedEffects ? 1.12f : 1.10f;
+    }
+
+    /** How much bigger than their dock_logos share the logos are drawn on minimal_home. */
+    private static final float LOGO_BOOST = 1.25f;
+
+    /** Appearance Colour: the white logos take each app's brand colour (dock_colors, else its own vivid colour). */
+    private boolean colour;
+
+    void setColour(boolean on) {
+        if (colour == on) return;
+        colour = on;
+        notifyDataSetChanged();
+    }
+
+    private Drawable brandTinted(Drawable logo, Entry e) {
+        int c = 0;
+        if (dockColors.containsKey(e.pkg)) {
+            try {
+                c = Color.parseColor(dockColors.get(e.pkg));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (c == 0) c = vividColor(e.banner != null ? e.banner : e.icon);
+        // Lift a colour too dark to read on the dark wallpaper toward white.
+        float[] hsv = new float[3];
+        Color.colorToHSV(c, hsv);
+        if (hsv[2] < 0.75f) hsv[2] = 0.75f;
+        if (hsv[1] < 0.15f) hsv[2] = Math.max(hsv[2], 0.85f);
+        c = Color.HSVToColor(hsv);
+        Drawable d = logo.getConstantState() != null ? logo.getConstantState().newDrawable().mutate() : logo.mutate();
+        d.setTint(c);
+        return d;
     }
 
     /** A vivid colour sampled from the app's banner (or icon), cached per entry; a card's accent when it set one. */

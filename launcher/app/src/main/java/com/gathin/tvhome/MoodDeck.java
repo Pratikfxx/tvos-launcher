@@ -30,6 +30,7 @@ import org.json.JSONObject;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,7 +40,9 @@ import java.util.Random;
 /**
  * minimal_home's "Don't have time to browse?": a deck of mood cards for nights you can't pick. Left skips a mood;
  * Right or OK spins the mood's posters like a slot-machine reel, lands on one title, counts down from three and
- * opens it in its app. During the countdown OK opens it now, Right spins again, Left or Back cancels.
+ * waits on it, a carousel of the picks so far: Left goes back to the one before, Right forward or spins a new one,
+ * Up and Down change the category (the mood) and land a pick from it, OK opens it in its app, Back returns to the
+ * deck. Nothing opens by itself.
  * Moods, titles, posters and backdrops come from assets/moods (moods.json); a title whose app is not installed is
  * left out. The host shows the backdrop (a darkened black-and-white scene) behind the deck via {@link Host}.
  */
@@ -47,7 +50,7 @@ final class MoodDeck extends FrameLayout {
 
     interface Host {
         /** Show this title's backdrop behind the deck (assets/moods/backdrops/<key>.jpg), or null to hide it. */
-        void onDeckBackdrop(String key, int moodColor);
+        void onDeckBackdrop(String key, int moodColor, boolean colour);
         /** Up from the deck: back to the apps above. */
         void onDeckUp();
         void onDeckFocused();
@@ -68,11 +71,18 @@ final class MoodDeck extends FrameLayout {
         final String name;
         final int color;
         final List<Title> titles;
+        /** A line under the name ("Thrillers that won't let go"); empty for the bundled moods. */
+        final String line;
 
         Mood(String name, int color, List<Title> titles) {
+            this(name, color, titles, "");
+        }
+
+        Mood(String name, int color, List<Title> titles, String line) {
             this.name = name;
             this.color = color;
             this.titles = titles;
+            this.line = line;
         }
     }
 
@@ -123,6 +133,27 @@ final class MoodDeck extends FrameLayout {
                 titles.put(f.getKey(), title);
             }
             if (fresh.size() >= 3) moods.add(new Mood(ctx.getString(R.string.mood_fresh), 0xFF9AA7FF, fresh));
+            // Today's curations (DailyMoods) come next: new themes and new titles every day.
+            for (JSONObject m : DailyMoods.load(ctx)) {
+                List<Title> today = new ArrayList<>();
+                JSONArray ts = m.getJSONArray("titles");
+                for (int k = 0; k < ts.length(); k++) {
+                    JSONObject t = ts.getJSONObject(k);
+                    String pkg = t.getString("package");
+                    if (!keepMissing) {
+                        try {
+                            pm.getApplicationInfo(pkg, 0);
+                        } catch (PackageManager.NameNotFoundException e) {
+                            continue;
+                        }
+                    }
+                    Title title = new Title(t.getString("key"), t.getString("title"), pkg, t.getString("link"));
+                    today.add(title);
+                    titles.put(title.key, title);
+                }
+                if (today.size() >= 3) moods.add(new Mood(m.getString("name"), Color.parseColor(m.getString("color")), today, m.optString("line")));
+            }
+            int curated = moods.size();
             JSONArray list = root.getJSONArray("moods");
             for (int i = 0; i < list.length(); i++) {
                 JSONObject m = list.getJSONObject(i);
@@ -139,6 +170,11 @@ final class MoodDeck extends FrameLayout {
                 }
                 if (!in2.isEmpty()) moods.add(new Mood(m.getString("name"), Color.parseColor(m.getString("color")), in2));
             }
+            // The bundled moods change places every day, and so do the posters on each card, so the deck never looks
+            // the same two days running.
+            Random day = new Random(java.time.LocalDate.now().toEpochDay());
+            Collections.shuffle(moods.subList(curated, moods.size()), day);
+            for (int i = curated; i < moods.size(); i++) Collections.shuffle(moods.get(i).titles, day);
         } catch (Exception ignored) {
             // No moods file or a broken one: no deck.
         }
@@ -153,7 +189,7 @@ final class MoodDeck extends FrameLayout {
     private final boolean motion;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Random random = new Random();
-    private final LruCache<String, Bitmap> posters = new LruCache<String, Bitmap>(10 * 1024 * 1024) {
+    private final LruCache<String, Bitmap> posters = new LruCache<String, Bitmap>(6 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getByteCount(); }
     };
 
@@ -162,7 +198,7 @@ final class MoodDeck extends FrameLayout {
     private final FrameLayout[] cards = new FrameLayout[3];
     private final FrameLayout reel;
     private final ImageView reelPoster;
-    private final TextView reelTitle, countdownText, hint;
+    private final TextView reelTitle, countdownText, hint, carousel;
     private final View countdownBar, countdownTrack;
     private final LinearLayout dots;
     private LinearLayout chipRow;
@@ -171,6 +207,16 @@ final class MoodDeck extends FrameLayout {
     /** 0 deck, 1 spinning, 2 counting down. */
     private int state;
     private Title picked;
+    /** The picks this spin session landed on, oldest first, and the one showing; Left and Right move through them. */
+    private final List<Title> history = new ArrayList<>();
+    private int at = -1;
+    private ImageView prevPoster, nextPoster;
+    private TextView heading, subtitle, about;
+    /** The carousel's categories: one chip per mood, the current one lit; Up and Down move along them. */
+    private LinearLayout categories;
+    private FrameLayout categoryWindow;
+    /** The next reel is a short one: a category change, not a fresh spin. */
+    private boolean quickReel;
     private int spinTick;
 
     private final int cardW, cardH;
@@ -191,11 +237,11 @@ final class MoodDeck extends FrameLayout {
         cardW = dp(520);
         cardH = dp(260);
 
-        TextView heading = text(28, 0xFFFFFFFF, R.font.outfit_light);
+        heading = text(28, 0xFFFFFFFF, R.font.outfit_light);
         heading.setText(R.string.mood_heading);
         addView(heading, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START, dp(14), dp(22)));
-        TextView subtitle = text(14, 0x8CFFFFFF, R.font.outfit_regular);
+        subtitle = text(14, 0x8CFFFFFF, R.font.outfit_regular);
         subtitle.setText(R.string.mood_subtitle);
         addView(subtitle, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START, dp(15), dp(60)));
@@ -222,20 +268,47 @@ final class MoodDeck extends FrameLayout {
         reelPoster.setClipToOutline(true);
         reelPoster.setBackground(round(0xFF111111, dp(14)));
         reelPoster.setElevation(dp(10));
-        reel.addView(reelPoster, lp(dp(150), dp(225), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(78)));
+        reel.addView(reelPoster, lp(dp(130), dp(195), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(74)));
+        // The carousel: the pick before and the one after, smaller and dim on either side.
+        prevPoster = sidePoster(ctx);
+        nextPoster = sidePoster(ctx);
+        FrameLayout.LayoutParams pl = lp(dp(90), dp(135), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(104));
+        pl.leftMargin = -dp(65 + 45 + 30);   // centre to centre: half of each poster and a gap
+        reel.addView(prevPoster, 0, pl);
+        FrameLayout.LayoutParams nl = lp(dp(90), dp(135), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(104));
+        nl.leftMargin = dp(65 + 45 + 30);
+        reel.addView(nextPoster, 0, nl);
         reelTitle = text(24, 0xFFFFFFFF, R.font.outfit_regular);
         reelTitle.setGravity(Gravity.CENTER);
-        reel.addView(reelTitle, lp(dp(600), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(318)));
+        reel.addView(reelTitle, lp(dp(600), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(282)));
         countdownText = text(14, 0xB3FFFFFF, R.font.outfit_medium);
         countdownText.setGravity(Gravity.CENTER);
         countdownText.setLetterSpacing(0.04f);
-        reel.addView(countdownText, lp(dp(600), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(354)));
+        reel.addView(countdownText, lp(dp(600), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(314)));
+        about = text(13, 0x99FFFFFF, R.font.outfit_regular);
+        about.setGravity(Gravity.CENTER);
+        about.setSingleLine(false);
+        about.setMaxLines(2);
+        about.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        about.setLineSpacing(dp(2), 1f);
+        reel.addView(about, lp(dp(560), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(336)));
+        // The categories along the top, where the heading was.
+        categoryWindow = new FrameLayout(ctx);
+        categoryWindow.setClipChildren(true);
+        categories = new LinearLayout(ctx);
+        categories.setGravity(Gravity.CENTER_VERTICAL);
+        categoryWindow.addView(categories, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)));
+        reel.addView(categoryWindow, lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(34), Gravity.TOP | Gravity.START, 0, dp(26)));
         countdownTrack = new View(ctx);
         countdownTrack.setBackground(round(0x33FFFFFF, dp(2)));
         reel.addView(countdownTrack, lp(dp(200), dp(3), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(380)));
         countdownBar = new View(ctx);
         countdownBar.setPivotX(0);
         reel.addView(countdownBar, lp(dp(200), dp(3), Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(380)));
+        carousel = text(12, 0x99FFFFFF, R.font.outfit_medium);
+        carousel.setGravity(Gravity.CENTER);
+        carousel.setVisibility(INVISIBLE);
+        reel.addView(carousel, lp(dp(700), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL | Gravity.TOP, 0, dp(378)));
         addView(reel, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         // Below the card: one dot per mood, then the two keys as chips.
@@ -256,13 +329,19 @@ final class MoodDeck extends FrameLayout {
         bindAll(false);
         setOnFocusChangeListener((v, focused) -> {
             if (focused) {
+                warm(current());
                 host.onDeckFocused();
                 showBackdropFor(current().titles.get(0));
             } else {
                 cancelSpin();
-                host.onDeckBackdrop(null, 0);
+                host.onDeckBackdrop(null, 0, false);
             }
         });
+    }
+
+    /** Home went to the background: the posters decode again in a moment, and another app needs the memory now. */
+    void trim() {
+        posters.evictAll();
     }
 
     /** New moods (this week's fresh picks came in): back to the first card. Not while a spin runs. */
@@ -386,7 +465,10 @@ final class MoodDeck extends FrameLayout {
         card.addView(name, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.START, dp(28), -dp(54)));
         TextView count = text(14, 0x99FFFFFF, R.font.outfit_medium);
-        count.setText(getResources().getQuantityString(R.plurals.mood_titles, mood.titles.size(), mood.titles.size()));
+        String many = getResources().getQuantityString(R.plurals.mood_titles, mood.titles.size(), mood.titles.size());
+        count.setText(mood.line.isEmpty() ? many : mood.line + "  \u00B7  " + many);
+        count.setMaxWidth(dp(250));
+        count.setEllipsize(android.text.TextUtils.TruncateAt.END);
         card.addView(count, lp(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.START, dp(30), -dp(26)));
     }
@@ -397,6 +479,7 @@ final class MoodDeck extends FrameLayout {
         Runnable next = () -> {
             // The card that left goes to the back with the mood after the two still showing.
             top = (top + 1) % moods.size();
+            warm(current());
             FrameLayout first = cards[0];
             cards[0] = cards[1];
             cards[1] = cards[2];
@@ -436,12 +519,22 @@ final class MoodDeck extends FrameLayout {
     private void spin() {
         Mood mood = current();
         handler.removeCallbacksAndMessages(null);
+        if (state == 0) {
+            history.clear();
+            at = -1;
+        }
         state = 1;
-        picked = mood.titles.get(random.nextInt(mood.titles.size()));
+        picked = freshPick(mood);
+        prevPoster.setVisibility(INVISIBLE);
+        nextPoster.setVisibility(INVISIBLE);
         spinTick = 0;
         stack.animate().alpha(0f).setDuration(160).start();
         chipRow.animate().alpha(0f).setDuration(160).start();
         dots.animate().alpha(0f).setDuration(160).start();
+        heading.animate().alpha(0f).setDuration(160).start();
+        subtitle.animate().alpha(0f).setDuration(160).start();
+        about.setText("");
+        bindCategories();
         reel.setVisibility(VISIBLE);
         reel.setAlpha(1f);
         reelTitle.setText("");
@@ -452,8 +545,23 @@ final class MoodDeck extends FrameLayout {
         tick(mood, 40);
     }
 
+    /** A random title, avoiding the last ones the reel landed on while the mood has others. */
+    private Title freshPick(Mood mood) {
+        android.content.SharedPreferences p = getContext().getSharedPreferences("deck", Context.MODE_PRIVATE);
+        List<String> recent = new ArrayList<>(java.util.Arrays.asList(p.getString("recent", "").split("\\|")));
+        List<Title> pool = new ArrayList<>();
+        for (Title t : mood.titles) if (!recent.contains(t.key)) pool.add(t);
+        if (pool.isEmpty()) pool = mood.titles;
+        Title t = pool.get(random.nextInt(pool.size()));
+        recent.remove(t.key);
+        recent.add(0, t.key);
+        while (recent.size() > 16) recent.remove(recent.size() - 1);
+        p.edit().putString("recent", android.text.TextUtils.join("|", recent)).apply();
+        return t;
+    }
+
     private void tick(Mood mood, long delay) {
-        int total = motion ? 18 : 1;
+        int total = motion ? (quickReel ? 7 : 18) : 1;
         boolean last = spinTick >= total - 1;
         Title t = last ? picked : mood.titles.get(random.nextInt(mood.titles.size()));
         reelPoster.setImageBitmap(poster(t.key, 1));
@@ -471,20 +579,72 @@ final class MoodDeck extends FrameLayout {
         handler.postDelayed(() -> tick(mood, (long) (delay * 1.12f)), delay);
     }
 
+    /** The reel stopped: the pick joins the carousel and waits; nothing opens by itself. */
     private void landed() {
         state = 2;
-        reelTitle.setText(picked.name);
-        host.onDeckBackdrop(picked.key, current().color);
-        countdownTrack.setVisibility(VISIBLE);
-        countdownBar.setVisibility(VISIBLE);
-        countdownBar.setScaleX(0f);
-        countdownBar.animate().scaleX(1f).setDuration(COUNTDOWN_MS).setInterpolator(new LinearInterpolator()).start();
-        for (int s = 3; s >= 1; s--) {
-            int left = s;
-            handler.postDelayed(() -> countdownText.setText(getResources().getString(R.string.mood_opening, left)),
-                    (3 - s) * 1000L);
+        quickReel = false;
+        history.add(picked);
+        at = history.size() - 1;
+        showPick(0);
+    }
+
+    /**
+     * Shows history[at]: its poster (sliding in from the side it came from, dir -1 or +1), title, details and position,
+     * the pick before and after on either side, and its colour scene behind the deck.
+     */
+    private void showPick(int dir) {
+        Title t = history.get(at);
+        picked = t;
+        if (dir != 0) {
+            reelPoster.setImageBitmap(poster(t.key, 1));
+            if (motion) {
+                reelPoster.setTranslationX(dir * dp(70));
+                reelPoster.setAlpha(0f);
+                reelPoster.animate().translationX(0).alpha(1f).setDuration(260).setInterpolator(new DecelerateInterpolator(2f)).start();
+            }
         }
-        handler.postDelayed(this::openPicked, COUNTDOWN_MS);
+        reelTitle.setText(t.name);
+        org.json.JSONObject info = FreshPicks.info(getContext(), t.key);
+        List<String> bits = new ArrayList<>();
+        if (info != null) {
+            if (info.has("imdb")) bits.add("IMDb " + info.optDouble("imdb"));
+            if (info.has("year")) bits.add(String.valueOf(info.optInt("year")));
+            String kind = info.optString("kind", "");
+            if (!kind.isEmpty()) bits.add(kind);
+            int min = info.optInt("runtime", 0);
+            if (min > 0) bits.add(min >= 60 ? (min / 60) + "h " + (min % 60) + "m" : min + "m");
+            org.json.JSONArray g = info.optJSONArray("genres");
+            for (int i = 0; g != null && i < Math.min(2, g.length()); i++) bits.add(g.optString(i));
+        }
+        String app = appLabel(t.pkg);
+        if (!app.isEmpty()) bits.add(app);
+        about.setText(info == null ? "" : info.optString("about", ""));
+        countdownText.setText(android.text.TextUtils.join("  \u00B7  ", bits));
+        countdownTrack.setVisibility(INVISIBLE);
+        countdownBar.setVisibility(INVISIBLE);
+        carousel.setText(getResources().getString(R.string.mood_carousel, at + 1, history.size()));
+        carousel.setVisibility(VISIBLE);
+        side(prevPoster, at > 0 ? history.get(at - 1) : null);
+        side(nextPoster, at < history.size() - 1 ? history.get(at + 1) : null);
+        host.onDeckBackdrop(t.key, current().color, true);
+    }
+
+    private void side(ImageView v, Title t) {
+        if (t == null) {
+            v.setVisibility(INVISIBLE);
+            return;
+        }
+        v.setImageBitmap(poster(t.key, 2));
+        v.setVisibility(VISIBLE);
+    }
+
+    private String appLabel(String pkg) {
+        try {
+            PackageManager pm = getContext().getPackageManager();
+            return pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString();
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     private void openPicked() {
@@ -522,15 +682,20 @@ final class MoodDeck extends FrameLayout {
         if (state == 0) return;
         state = 0;
         picked = null;
+        history.clear();
+        at = -1;
+        carousel.setVisibility(INVISIBLE);
         reel.setVisibility(INVISIBLE);
         stack.animate().alpha(1f).setDuration(200).start();
         chipRow.animate().alpha(1f).setDuration(200).start();
         dots.animate().alpha(1f).setDuration(200).start();
+        heading.animate().alpha(1f).setDuration(200).start();
+        subtitle.animate().alpha(1f).setDuration(200).start();
         if (hasFocus() || isFocused()) showBackdropFor(current().titles.get(0));
     }
 
     private void showBackdropFor(Title t) {
-        host.onDeckBackdrop(t.key, current().color);
+        host.onDeckBackdrop(t.key, current().color, false);
     }
 
     // ---- keys --------------------------------------------------------------------------------------
@@ -543,12 +708,44 @@ final class MoodDeck extends FrameLayout {
                 || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
         boolean back = code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE;
         if (state == 2) {
-            if (ok) { if (down) openPicked(); return true; }
-            if (code == KeyEvent.KEYCODE_DPAD_RIGHT) { if (down) spin(); return true; }
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT || back) { if (down) cancelSpin(); return true; }
-            return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+            if (ok) { if (!down && !event.isCanceled()) openPicked(); return true; }
+            if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (down && event.getRepeatCount() == 0) {
+                    if (at < history.size() - 1) {
+                        at++;
+                        showPick(1);
+                    } else {
+                        spin();
+                    }
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                if (down && at > 0) {
+                    at--;
+                    showPick(-1);
+                }
+                return true;
+            }
+            if (back) { if (!down) cancelSpin(); return true; }
+            if (code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                if (down && event.getRepeatCount() == 0) switchCategory(code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+                return true;
+            }
+            return false;
         }
         if (state == 1) {
+            // Left while the reel turns goes back to the last pick, if there is one; with none it cancels like Back.
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT && !history.isEmpty()) {
+                if (down) {
+                    handler.removeCallbacksAndMessages(null);
+                    reelPoster.animate().cancel();
+                    state = 2;
+                    at = history.size() - 1;
+                    showPick(-1);
+                }
+                return true;
+            }
             if (back || code == KeyEvent.KEYCODE_DPAD_LEFT) { if (down) cancelSpin(); return true; }
             return code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
                     || code == KeyEvent.KEYCODE_DPAD_RIGHT || ok;
@@ -581,12 +778,80 @@ final class MoodDeck extends FrameLayout {
         try (InputStream in = FreshPicks.open(getContext(), "posters", key)) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inSampleSize = sample;
+            o.inPreferredConfig = Bitmap.Config.RGB_565;   // no alpha in a poster: half the memory, twice the cache
             b = BitmapFactory.decodeStream(in, null, o);
         } catch (Exception e) {
             return null;
         }
         if (b != null) posters.put(id, b);
         return b;
+    }
+
+    /** One chip per mood, the current one filled in its colour, slid so it sits in the middle of the screen. */
+    private void bindCategories() {
+        categories.removeAllViews();
+        int now = top % moods.size();
+        for (int i = 0; i < moods.size(); i++) {
+            Mood m = moods.get(i);
+            boolean on = i == now;
+            TextView c = text(13, on ? 0xFF000000 : 0x99FFFFFF, R.font.outfit_medium);
+            c.setText(m.name);
+            c.setPadding(dp(14), dp(7), dp(14), dp(7));
+            GradientDrawable bg = round(on ? 0xF2FFFFFF : 0x1AFFFFFF, dp(17));
+            if (!on) bg.setStroke(Math.max(1, dp(1) / 2), (m.color & 0x00FFFFFF) | 0x66000000);
+            c.setBackground(bg);
+            LinearLayout.LayoutParams l = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            l.setMarginEnd(dp(8));
+            categories.addView(c, l);
+        }
+        categories.post(() -> {
+            View cur = categories.getChildAt(now);
+            if (cur == null) return;
+            float target = categoryWindow.getWidth() / 2f - (cur.getLeft() + cur.getWidth() / 2f);
+            target = Math.min(dp(14), Math.max(target, categoryWindow.getWidth() - categories.getWidth() - dp(14)));
+            if (categories.getWidth() < categoryWindow.getWidth()) target = (categoryWindow.getWidth() - categories.getWidth()) / 2f;
+            if (motion) categories.animate().translationX(target).setDuration(240).setInterpolator(new DecelerateInterpolator(2f)).start();
+            else categories.setTranslationX(target);
+        });
+    }
+
+    private static final java.util.concurrent.ExecutorService WARM = java.util.concurrent.Executors.newSingleThreadExecutor();
+
+    /**
+     * Decodes the mood's posters ahead, in the background, so the reel's ticks only swap pictures already in the
+     * cache: decoded on the tick they stuttered the first spin of every mood.
+     */
+    private void warm(Mood mood) {
+        List<Title> titles = new ArrayList<>(mood.titles.subList(0, Math.min(12, mood.titles.size())));
+        // The cards behind it show their first posters at half size: those too, for a Skip without a stall.
+        List<Title> behind = new ArrayList<>();
+        for (int i = 1; i <= 2; i++) {
+            Mood m = moods.get((top + i) % moods.size());
+            behind.addAll(m.titles.subList(0, Math.min(4, m.titles.size())));
+        }
+        WARM.execute(() -> {
+            for (Title t : titles) poster(t.key, 1);
+            for (Title t : behind) poster(t.key, 2);
+        });
+    }
+
+    /** Up or Down in the carousel: the category before or after, and a short reel lands a pick from it. */
+    private void switchCategory(int dir) {
+        top = Math.floorMod(top + dir, moods.size());
+        warm(current());
+        bindAll(false);
+        quickReel = true;
+        spin();
+    }
+
+    private ImageView sidePoster(Context ctx) {
+        ImageView v = new ImageView(ctx);
+        v.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        v.setClipToOutline(true);
+        v.setBackground(round(0xFF111111, dp(10)));
+        v.setAlpha(0.4f);
+        v.setVisibility(INVISIBLE);
+        return v;
     }
 
     private TextView text(float sp, int color, int font) {

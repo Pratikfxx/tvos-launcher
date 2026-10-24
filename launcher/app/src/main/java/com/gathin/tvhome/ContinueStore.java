@@ -42,6 +42,21 @@ final class ContinueStore {
         } catch (Exception ignored) {
         }
         prefs(ctx).edit().putString("items", out.toString()).apply();
+        // Its pictures outlive this week's and today's sets, so the row keeps showing the right ones.
+        List<String> shown = new ArrayList<>();
+        for (int i = 0; i < Math.min(KEEP, items.size()); i++) shown.add(items.get(i).key);
+        new Thread(() -> FreshPicks.keep(ctx.getApplicationContext(), key, shown), "continue-keep").start();
+    }
+
+    /**
+     * Fresh and daily picks used to be keyed by their place in the set ("fresh-3", "daily-12"), and a new set gave
+     * those keys other titles' pictures. Such a key becomes the title's own key (FreshPicks.keyFor).
+     */
+    static String rekey(String key, String title) {
+        for (String prefix : new String[]{FreshPicks.PREFIX, DailyMoods.PREFIX}) {
+            if (key.startsWith(prefix) && key.substring(prefix.length()).matches("\\d{1,2}")) return FreshPicks.keyFor(prefix, title);
+        }
+        return key;
     }
 
     static List<Item> load(Context ctx) {
@@ -50,7 +65,7 @@ final class ContinueStore {
             JSONArray a = new JSONArray(prefs(ctx).getString("items", "[]"));
             for (int i = 0; i < a.length(); i++) {
                 JSONObject o = a.getJSONObject(i);
-                items.add(new Item(o.getString("key"), o.getString("title"), o.getString("pkg"), o.getString("link")));
+                items.add(new Item(rekey(o.getString("key"), o.getString("title")), o.getString("title"), o.getString("pkg"), o.getString("link")));
             }
         } catch (Exception ignored) {
         }

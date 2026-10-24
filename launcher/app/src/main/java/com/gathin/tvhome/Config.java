@@ -221,6 +221,16 @@ final class Config {
     List<String> cricketFollow = Collections.emptyList();
     /** minimal_home: the song playing on the TV under the clock (config.xml, now_playing). */
     boolean nowPlaying;
+    /** minimal_home: the YouTube Music widget under the top-right icons (music_widget). */
+    boolean musicWidget;
+    /** minimal_home: Tonight's pick above the dock (tonight_pick). */
+    boolean tonightPick;
+    /** minimal_home: the bigger clock with date, weather, AQI and the sun (rich_clock). */
+    boolean richClock;
+    /** minimal_home: the mood deck (movie picker) under the apps (mood_deck). */
+    boolean moodDeck;
+    /** Festival skins on Home around festivals (festive_skin). */
+    boolean festiveSkin;
     /** minimal_home: the profile panel's name (config.xml, profile_name). */
     String profileName = "";
 
@@ -554,6 +564,11 @@ final class Config {
         cfg.weatherLatitude = res.getString(R.string.weather_latitude).trim();
         cfg.cricketFollow = new ArrayList<>(Arrays.asList(res.getStringArray(R.array.cricket_follow)));
         cfg.nowPlaying = res.getBoolean(R.bool.now_playing);
+        cfg.musicWidget = res.getBoolean(R.bool.music_widget);
+        cfg.tonightPick = res.getBoolean(R.bool.tonight_pick);
+        cfg.richClock = res.getBoolean(R.bool.rich_clock);
+        cfg.moodDeck = res.getBoolean(R.bool.mood_deck);
+        cfg.festiveSkin = res.getBoolean(R.bool.festive_skin);
         cfg.profileName = res.getString(R.string.profile_name).trim();
         cfg.weatherLongitude = res.getString(R.string.weather_longitude).trim();
         if (json != null) {
@@ -567,6 +582,11 @@ final class Config {
             cfg.discoverPreview = bool(json, "discover_preview", false);
             cfg.cricketFollow = stringList(json, "cricket_follow", cfg.cricketFollow);
             cfg.nowPlaying = bool(json, "now_playing", cfg.nowPlaying);
+            cfg.musicWidget = bool(json, "music_widget", cfg.musicWidget);
+            cfg.tonightPick = bool(json, "tonight_pick", cfg.tonightPick);
+            cfg.richClock = bool(json, "rich_clock", cfg.richClock);
+            cfg.moodDeck = bool(json, "mood_deck", cfg.moodDeck);
+            cfg.festiveSkin = bool(json, "festive_skin", cfg.festiveSkin);
             cfg.profileName = string(json, "profile_name", cfg.profileName).trim();
             cfg.weatherLatitude = string(json, "weather_latitude", cfg.weatherLatitude).trim();
             cfg.weatherLongitude = string(json, "weather_longitude", cfg.weatherLongitude).trim();

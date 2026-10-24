@@ -294,7 +294,7 @@
 
     <!-- Module cards: an app that declares a card (docs/specs/card.md) can stand in for its tile with its own
          label, caption and glow colour, once you answer Show on the prompt. false: never look for cards or ask. -->
-    <bool name="module_cards">true</bool>
+    <bool name="module_cards">false</bool>
 
     <!-- Reduced motion: for TVs whose GPU cannot keep up (MediaTek MT5895 on Android 10 is the known case).
          true keeps the GPU drawing path but calms the movement and draws far fewer frames: the highlight
@@ -430,7 +430,20 @@
          while something plays or has just paused on the TV: YouTube, YouTube Music, Spotify and the rest. OK opens the
          app, and the remote's play/pause works on Home. Needs Notification access for "Home screen: now playing", which
          the owner turns on in the TV's settings. -->
-    <bool name="now_playing">true</bool>
+    <bool name="now_playing">false</bool>
+    <!-- With minimal_home: a YouTube Music shortcut under the top-right icons (play/pause and the track when it plays).
+         Off: no widget. A theme can set "music_widget": true. -->
+    <bool name="music_widget">false</bool>
+    <!-- With minimal_home: Tonight's pick, one title from the day's curations above the dock on the left (Up from the
+         dock; Left/Right for more, OK plays). Needs the mood deck's picks (FreshPicks, DailyMoods). -->
+    <bool name="tonight_pick">false</bool>
+    <!-- With minimal_home and weather_latitude: a bigger time with AM/PM, and under it the date with the next festival,
+         the weather (feels-like, high, low, rain), the air quality (US AQI), humidity and sunrise or sunset. -->
+    <bool name="rich_clock">true</bool>
+    <!-- With minimal_home: the mood deck ("Don't have time to browse?") under the apps. -->
+    <bool name="mood_deck">false</bool>
+    <!-- Festival skins on Home (lamps, marigolds, petals) around festivals; they animate while the festival lasts. -->
+    <bool name="festive_skin">false</bool>
     <!-- With minimal_home: the name on the profile panel; its first letter is the avatar until a theme brings a
          profile.jpg. Empty shows a plain person outline. -->
     <string name="profile_name" translatable="false"></string>

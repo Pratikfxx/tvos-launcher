@@ -27,6 +27,10 @@ final class MatchCard extends FrameLayout {
     interface Host {
         void onMatchCardDown();
         void onMatchCardRight();
+        /** Up: to the card above (Tonight's pick) when there is one; false lets focus move as usual. */
+        boolean onMatchCardUp();
+        /** Left: the screen's left edge, which opens Discover. */
+        void onMatchCardLeft();
         void onMatchCardShown(boolean shown);
         /** True while the grid or the deck covers the dock's page: the card stays faded out. */
         boolean cardsCovered();
@@ -235,7 +239,8 @@ final class MatchCard extends FrameLayout {
         }
         if (code == KeyEvent.KEYCODE_DPAD_DOWN) { if (down) host.onMatchCardDown(); return true; }
         if (code == KeyEvent.KEYCODE_DPAD_RIGHT) { if (down) host.onMatchCardRight(); return true; }
-        if (code == KeyEvent.KEYCODE_DPAD_LEFT) return true;
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) { if (down) host.onMatchCardLeft(); return true; }
+        if (code == KeyEvent.KEYCODE_DPAD_UP && down && host.onMatchCardUp()) return true;
         return super.dispatchKeyEvent(event);
     }
 

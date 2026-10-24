@@ -105,7 +105,7 @@ import java.util.Set;
 /**
  * tvOS style home: black, a pinned dock row, an app grid, and one glass highlight that springs between tiles.
  */
-public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingCard.Host, MatchCard.Host, ProfilePanel.Host, MusicWidget.Host, DiscoverPage.Host, AppAdapter.TileListener {
+public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingCard.Host, MatchCard.Host, ProfilePanel.Host, MusicWidget.Host, DiscoverPage.Host, ContinueRow.Host, TonightPick.Host, AppAdapter.TileListener {
 
     private static final int LAUNCHER_SETTINGS_REQUEST = 42;
     /** Sent by QuickSettingsActivity: open Launcher settings from here so Home rebuilds when they close. */
@@ -147,6 +147,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     private boolean gridOpen;
     /** minimal_home: the mood deck's moods (empty: no deck), and the scene behind it. */
     private List<MoodDeck.Mood> moods = Collections.emptyList();
+    /** mood_deck: the movie picker under the apps; off, its moods are never read. */
+    private boolean moodDeckOn;
     private ImageView deckBackdrop;
     private MoodDeck deckView;
     private boolean moodPreview;
@@ -167,6 +169,16 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     private ProfilePanel profilePanel;
     /** minimal_home: the Discover page Left of Home, and its once-a-morning opening. */
     private DiscoverPage discoverPage;
+    /** minimal_home: the last titles opened from the launcher, above the dock on the right. */
+    private ContinueRow continueRow;
+    /** minimal_home: Tonight's pick above the dock on the left (tonight_pick). */
+    private TonightPick tonightPick;
+    /** minimal_home rich_clock: date, weather, AQI and the sun under a bigger time. */
+    private ClockPanel clockPanel;
+    /** The match card's one-line height, for placing Tonight's pick above it. */
+    private int matchCompactHeight;
+    /** Appearance: Colour (brand logos, colour glow and scenes, live wallpaper) or Mono. */
+    private boolean colourMode;
     private final Runnable showIdleClock = () -> {
         if (minimalHome) fadeToWallpaper();
         else startActivity(new Intent(this, ClockActivity.class));
@@ -426,7 +438,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         reducedMotion = cfg.reducedMotion;
         dockRow = cfg.dockRow;
         focusOvershoot = cfg.focusOvershoot;
-        festival = cfg.festival;
+        // festive_skin off: no lamps, marigolds or petals around festivals (they animate all festival long).
+        festival = cfg.festiveSkin ? cfg.festival : Festival.NONE;
         festive = festival.active(LocalDate.now());
         liveTvPkg = cfg.liveTvPackage;
         idleClockMs = cfg.homeIdleClockMinutes * MINUTE_MS;
@@ -551,7 +564,19 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             deckBackdrop.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
             root.addView(deckBackdrop, root.indexOfChild(ambient), new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            if (!weatherLat.isEmpty() && !weatherLon.isEmpty()) addWeatherLine();
+            if (cfg.richClock) {
+                // A bigger time with its AM/PM, and the date, weather, air and sun under it.
+                ((TextView) findViewById(R.id.clock)).setTextSize(TypedValue.COMPLEX_UNIT_SP, 72f);
+                findViewById(R.id.ampm).setVisibility(View.VISIBLE);
+                // Floats under the clock like the status lines, so it never moves the icons, the dock or the grid.
+                clockPanel = new ClockPanel(this);
+                root.addView(clockPanel, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                clockBlock.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeClockPanel());
+                clockPanel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeClockPanel());
+            } else if (!weatherLat.isEmpty() && !weatherLon.isEmpty()) {
+                addWeatherLine();
+            }
             if (cfg.nowPlaying || !cfg.cricketFollow.isEmpty()) {
                 // Floats under the clock over everything, so a line coming or going never moves the dock or the grid.
                 statusBox = new LinearLayout(this);
@@ -562,20 +587,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                     Rect at = new Rect(0, 0, v.getWidth(), v.getHeight());
                     root.offsetDescendantRectToMyCoords(v, at);
                     statusBox.setX(at.left + 4 * density);
-                    statusBox.setY(at.bottom);
-                    if (musicWidget != null) {
-                        // Under the top-right icons, its right edge on theirs.
-                        View icons = findViewById(R.id.topButtons);
-                        Rect ir = new Rect(0, 0, icons.getWidth(), icons.getHeight());
-                        root.offsetDescendantRectToMyCoords(icons, ir);
-                        FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) musicWidget.getLayoutParams();
-                        int end = root.getWidth() - ir.right, top = ir.bottom + Math.round(14 * density);
-                        if (mlp.rightMargin != end || mlp.topMargin != top) {
-                            mlp.rightMargin = end;
-                            mlp.topMargin = top;
-                            musicWidget.setLayoutParams(mlp);
-                        }
-                    }
+                    statusBox.setY(clockPanel != null ? at.bottom + 8 * density + clockPanel.getHeight() + 12 * density : at.bottom);
+                    placeMusicWidget();
                 });
                 // The card above the dock shows what plays; the line under the clock is left to cricket.
                 matchCard = new MatchCard(this, this);
@@ -584,6 +597,25 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                 mlp.setMarginStart(Math.round(64 * density));
                 mlp.bottomMargin = Math.round(190 * density);
                 root.addView(matchCard, mlp);
+                if (cfg.tonightPick) {
+                    tonightPick = new TonightPick(this, this);
+                    FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.START);
+                    tlp.setMarginStart(Math.round(64 * density));
+                    tlp.bottomMargin = Math.round(190 * density);
+                    root.addView(tonightPick, tlp);
+                    // Above the match card while one shows.
+                    matchCard.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeTonightPick());
+                    // Selected, the match card opens up to the full score and grows upwards over the pick and the
+                    // weather: those step aside (fade) until focus leaves it, and the pick never moves with it.
+                    root.getViewTreeObserver().addOnGlobalFocusChangeListener((was, now) -> {
+                        boolean open = now == matchCard;
+                        if (open == (was == matchCard)) return;
+                        float a = open ? 0f : 1f;
+                        tonightPick.animate().alpha(a).setDuration(open ? 120 : 220).start();
+                        if (clockPanel != null) clockPanel.animate().alpha(open || gridOpen ? 0f : 1f).setDuration(open ? 120 : 220).start();
+                    });
+                }
                 statusLines = new StatusLines(this, statusBox, cfg.cricketFollow, false, matchCard::show);
                 sleepLine = new TextView(this);
                 sleepLine.setTextColor(0xD9FFFFFF);
@@ -598,9 +630,11 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                 sl.topMargin = Math.round(8 * density);
                 statusBox.addView(sleepLine, sl);
             }
-            if (getPackageManager().getLaunchIntentForPackage(MusicWidget.PACKAGE) != null
-                    || getPackageManager().getLeanbackLaunchIntentForPackage(MusicWidget.PACKAGE) != null) {
+            if (cfg.musicWidget && (getPackageManager().getLaunchIntentForPackage(MusicWidget.PACKAGE) != null
+                    || getPackageManager().getLeanbackLaunchIntentForPackage(MusicWidget.PACKAGE) != null)) {
                 musicWidget = new MusicWidget(this, this);
+                // The icons may be laid out after the clock on a cold start: place it again once they have a size.
+                findViewById(R.id.topButtons).addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> placeMusicWidget());
                 root.addView(musicWidget, new FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END));
             }
@@ -613,6 +647,12 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                 root.addView(nowPlayingCard, clp);
                 if (cfg.cardPreview) root.postDelayed(this::showSampleCard, 1200);
             }
+            continueRow = new ContinueRow(this, this);
+            FrameLayout.LayoutParams crp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.END);
+            crp.setMarginEnd(Math.round((64 - ContinueRow.PAD) * density));
+            crp.bottomMargin = Math.round((190 - ContinueRow.PAD) * density);
+            root.addView(continueRow, crp);
         }
         vpnApp = cfg.vpnApp;
         moduleCards = cfg.moduleCards;
@@ -691,7 +731,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         grid.setAdapter(adapter);
         if (minimalHome) {
             moodPreview = cfg.moodPreview;
-            moods = MoodDeck.load(this, cfg.moodPreview);
+            moodDeckOn = cfg.moodDeck;
+            moods = moodDeckOn ? MoodDeck.load(this, cfg.moodPreview) : Collections.emptyList();
             adapter.setShowDeck(!moods.isEmpty());
             if (cfg.moodPreview && !moods.isEmpty()) grid.postDelayed(this::focusDeck, 1500);
         }
@@ -850,8 +891,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             }
         }
         if (minimalHome) {
-            // The gear opens the styled settings panel; holding it keeps the launcher's menu. Selected, it turns a
-            // little as it grows.
+            // The gear opens the styled settings panel, whose rows go straight to the matching page of the TV's own
+            // Settings; holding it keeps the launcher's menu. Selected, it turns a little as it grows.
             ((TextView) btnSettings).setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_settings_gear, 0, 0, 0);
             profilePanel = new ProfilePanel(this, this, cfg.profileName);
             btnSettings.setOnClickListener(v -> profilePanel.show());
@@ -936,7 +977,7 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
                     .build(), vpnCallback);
         }
         if (minimalHome) {
-            discoverPage = new DiscoverPage(this, this, cfg.weatherLatitude, cfg.weatherLongitude);
+            discoverPage = new DiscoverPage(this, this, cfg.weatherLatitude, cfg.weatherLongitude, cfg.cricketFollow);
             root.addView(discoverPage, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             if (cfg.discoverPreview) root.postDelayed(discoverPage::show, 2000);
@@ -1061,11 +1102,22 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         taglineTurn++;
         fetchWeather();
         // Sunday's fresh picks for the mood deck; the deck is rebuilt with them once they are in.
-        if (!moods.isEmpty()) FreshPicks.refreshIfDue(this, moodPreview, () -> runOnUiThread(this::reloadMoods));
+        // The picks feed Discover's Watch section and Colour's wallpaper too, so they refresh without the deck.
+        if (minimalHome) FreshPicks.refreshIfDue(this, moodPreview, () -> runOnUiThread(this::reloadMoods));
+        if (minimalHome) DailyMoods.refreshIfDue(this, moodPreview, () -> runOnUiThread(this::reloadMoods));
         if (statusLines != null) statusLines.start();
         updateSleepLine();
         if (nowPlayingCard != null) nowPlayingCard.start();
         if (musicWidget != null) musicWidget.start();
+        if (continueRow != null) {
+            continueRow.refresh();
+            updateContinueRow();
+        }
+        if (tonightPick != null) {
+            tonightPick.next();
+            placeTonightPick();
+        }
+        if (minimalHome) applyAppearance();
         openMorningDiscover();
         if (grid.getAdapter() == null) grid.setAdapter(adapter);   // dropped by onTrimMemory
         switch (tileRefresh.onResume(packagesChangedSinceRebuild())) {
@@ -1305,6 +1357,15 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     @Override
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
+        // Any trip away from Home (UI_HIDDEN and up): drop what rebuilds fast, the deck's poster cache and its
+        // full-screen scene, so the app in front (YouTube, a stream) has that memory instead of the TV swapping.
+        if (level >= TRIM_MEMORY_UI_HIDDEN && !started) {
+            if (deckView != null) deckView.trim();
+            if (deckBackdrop != null) {
+                deckBackdrop.setImageDrawable(null);
+                deckBackdropKey = null;
+            }
+        }
         // RUNNING_LOW and CRITICAL also arrive while Home is visible when an accessibility service keeps the
         // process in the foreground; never blank the screen the owner is looking at.
         boolean due = level >= TRIM_MEMORY_BACKGROUND
@@ -1385,6 +1446,11 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         if (wakeKey != KeyEvent.KEYCODE_UNKNOWN && event.getKeyCode() == wakeKey) {
             if (event.getAction() == KeyEvent.ACTION_UP) wakeKey = KeyEvent.KEYCODE_UNKNOWN;
             return true;
+        }
+        // Discover owns every key while it is open, so focus never falls through to Home underneath.
+        if (discoverPage != null && discoverPage.isOpen()) {
+            if (discoverPage.handleKey(event)) return true;
+            return super.dispatchKeyEvent(event);
         }
         if (handleSettingsKey(event)) return true;
         if (tileMenuEnabled && !reordering && openPopup == null && cardPrompt == null
@@ -1618,6 +1684,9 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         if (nowPlayingCard != null) nowPlayingCard.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
         if (matchCard != null) matchCard.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
         if (musicWidget != null) musicWidget.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        if (continueRow != null) continueRow.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        if (tonightPick != null) tonightPick.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
+        if (clockPanel != null) clockPanel.animate().alpha(open ? 0f : 1f).setDuration(open ? 160 : 260).start();
         for (int i = 0; i < grid.getChildCount(); i++) {
             View child = grid.getChildAt(i);
             int pos = grid.getChildAdapterPosition(child);
@@ -2118,7 +2187,7 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             ambient.setBackground(glow);
         }
         // minimal_home: a calmer glow, the app's colour blended toward the black-and-white wallpaper's grey.
-        if (minimalHome) color = blendTowardGrey(color);
+        if (minimalHome && !colourMode) color = blendTowardGrey(color);
         // The default tint mode, SRC_IN, keeps the mask's alpha and takes the colour from the tint.
         glow.setTint(0xFF000000 | color);
     }
@@ -2403,8 +2472,9 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         int target;
         // Horizontal: swallow the key at a row's ends so focus never wraps to the next row or
         // escapes up into the top bar. Mid-row moves fall through to the default focus search.
-        // minimal_home: Left from the first dock app opens Discover.
-        if (discoverPage != null && keyCode == KeyEvent.KEYCODE_DPAD_LEFT && position == 0) {
+        // minimal_home: Left from the left edge (the first app of the dock or of any grid row) opens Discover.
+        if (discoverPage != null && keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                && (rtlAppGrid ? position % COLUMNS == COLUMNS - 1 : position % COLUMNS == 0)) {
             discoverPage.show();
             return true;
         }
@@ -2416,6 +2486,16 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             }
             // In the dock, the last app is the row's end: the empty slots after it take no focus.
             int rowCount = position < COLUMNS ? Math.min(count, adapter.dockFilled()) : count;
+            // minimal_home: Right at a row's end carries on to the next row's first app (the dock's last app to
+            // the first app under it), like reading a page. Left at a row's start opens Discover (above).
+            if (minimalHome && forward && GridNavigation.atHorizontalEdge(position, rowCount, COLUMNS, rtlAppGrid, false)) {
+                int next = position < COLUMNS ? COLUMNS : (position / COLUMNS + 1) * COLUMNS;
+                if (next < count) {
+                    focusTile(next);
+                    grid.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT);
+                    return true;
+                }
+            }
             return GridNavigation.atHorizontalEdge(position, rowCount, COLUMNS,
                     rtlAppGrid, keyCode == KeyEvent.KEYCODE_DPAD_LEFT);
         }
@@ -2424,9 +2504,13 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             // one on the same side, or whichever shows.
             boolean match = matchCard != null && matchCard.getVisibility() == View.VISIBLE && matchCard.getAlpha() > 0.5f;
             boolean playing = nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE && nowPlayingCard.getAlpha() > 0.5f;
-            if (position < COLUMNS && (match || playing)) {
+            boolean resume = !playing && continueRow != null && continueRow.getVisibility() == View.VISIBLE && continueRow.getAlpha() > 0.5f;
+            if (position < COLUMNS && (match || playing || resume || (position < COLUMNS / 2 && pickShown()))) {
                 boolean left = position < COLUMNS / 2;
-                (match && (left || !playing) ? matchCard : nowPlayingCard).requestFocus();
+                if (left && !match && pickShown()) tonightPick.requestFocus();
+                else if (match && (left || !(playing || resume))) matchCard.requestFocus();
+                else if (playing) nowPlayingCard.requestFocus();
+                else continueRow.focusFirst();
                 return true;
             }
             if (position < COLUMNS) return false;          // dock row: let focus move to the top bar
@@ -2807,8 +2891,12 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     /** New fresh picks arrived: rebuild the deck's moods (its view is recreated on the next bind). */
     private void reloadMoods() {
         if (isDestroyed()) return;
-        moods = MoodDeck.load(this, moodPreview);
+        if (moodDeckOn) moods = MoodDeck.load(this, moodPreview);
         if (deckView != null) deckView.setMoods(moods);
+        if (tonightPick != null) {
+            tonightPick.reload();
+            placeTonightPick();
+        }
     }
 
     /** Scrolls the deck up to the top of the grid, under the clock, then gives it focus. */
@@ -2844,6 +2932,72 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
 
     @Override
     public void onCardShown(boolean shown) {
+        updateContinueRow();
+    }
+
+    /** The Continue row shares the now-playing card's place: it shows while titles are kept and nothing plays. */
+    private void updateContinueRow() {
+        if (continueRow == null) return;
+        boolean playing = nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE;
+        boolean show = continueRow.hasTitles() && !playing;
+        if (show == (continueRow.getVisibility() == View.VISIBLE)) return;
+        if (!show && continueRow.hasFocus()) focusTile(Math.max(0, Math.min(lastFocused % COLUMNS, adapter.dockFilled() - 1)));
+        continueRow.setVisibility(show ? View.VISIBLE : View.GONE);
+        continueRow.setAlpha(gridOpen ? 0f : 1f);
+    }
+
+    @Override
+    public void onContinueDown() {
+        focusTile(Math.max(0, Math.min(lastFocused % COLUMNS, adapter.dockFilled() - 1)));
+    }
+
+    @Override
+    public void onContinueUp() {
+        findViewById(R.id.btnSettings).requestFocus();
+    }
+
+    @Override
+    public void onContinueLeft() {
+        if (matchCard != null && matchCard.getVisibility() == View.VISIBLE) matchCard.requestFocus();
+    }
+
+    /** rich_clock: the panel just under the time, and the status lines (cricket, sleep) under the panel. */
+    private void placeClockPanel() {
+        if (clockPanel == null) return;
+        Rect at = new Rect(0, 0, clockBlock.getWidth(), clockBlock.getHeight());
+        root.offsetDescendantRectToMyCoords(clockBlock, at);
+        clockPanel.setX(at.left + 4 * density);
+        clockPanel.setY(at.bottom + 8 * density);
+        if (statusBox != null) statusBox.setY(at.bottom + 8 * density + clockPanel.getHeight() + 12 * density);
+    }
+
+    /** The YouTube Music widget under the top-right icons, its right edge on theirs; not before they have a size. */
+    private void placeMusicWidget() {
+        if (musicWidget == null) return;
+        View icons = findViewById(R.id.topButtons);
+        if (icons.getWidth() == 0 || root.getWidth() == 0) return;
+        Rect ir = new Rect(0, 0, icons.getWidth(), icons.getHeight());
+        root.offsetDescendantRectToMyCoords(icons, ir);
+        FrameLayout.LayoutParams mlp = (FrameLayout.LayoutParams) musicWidget.getLayoutParams();
+        int end = root.getWidth() - ir.right, top = ir.bottom + Math.round(14 * density);
+        if (mlp.rightMargin != end || mlp.topMargin != top) {
+            mlp.rightMargin = end;
+            mlp.topMargin = top;
+            musicWidget.setLayoutParams(mlp);
+        }
+    }
+
+    /** Home steps aside to the right while Discover slides in from the left, and comes back when it closes. */
+    @Override
+    public void onDiscoverMoving(boolean opening) {
+        float shift = opening ? 70 * density : 0f;
+        // Translation only: the cards' own alpha fades keep running (a new property animation leaves the others alone).
+        for (View v : new View[]{findViewById(R.id.content), matchCard, nowPlayingCard, continueRow, musicWidget, tonightPick, clockPanel}) {
+            if (v == null) continue;
+            if (reducedMotion || !animations) v.setTranslationX(shift);
+            else v.animate().translationX(shift).setDuration(opening ? 340 : 380)
+                    .setInterpolator(new DecelerateInterpolator(2f)).start();
+        }
     }
 
     @Override
@@ -2906,6 +3060,57 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     }
 
     @Override
+    public void onAppearanceChanged() {
+        applyAppearance();
+    }
+
+    /**
+     * Appearance Mono or Colour, read on every return to Home (Auto changes with the hour): brand-colour logos and
+     * glow, and Tonight's pick's scene in colour as the wallpaper, dimmed so Home reads over it; Mono puts the
+     * theme's black-and-white look back.
+     */
+    private void applyAppearance() {
+        colourMode = Appearance.colour(this);
+        adapter.setColour(colourMode);
+        if (!colourMode) {
+            wallpaperPlayer.clearOverride();
+            return;
+        }
+        String key = tonightPick != null ? tonightPick.currentKey() : null;
+        if (key == null) key = nextWallScene();
+        if (key == null) return;
+        try (java.io.InputStream in = FreshPicks.open(this, "scenes", key)) {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inPreferredConfig = Bitmap.Config.RGB_565;
+            o.inMutable = true;
+            Bitmap scene = BitmapFactory.decodeStream(in, null, o);
+            if (scene != null) {
+                new android.graphics.Canvas(scene).drawColor(0x73000000);
+                wallpaperPlayer.showOverride(scene);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Appearance Colour without Tonight's pick: the wallpaper walks through today's curations and this week's fresh
+     * picks, one scene further each time Home comes back (or the look is switched).
+     */
+    private String nextWallScene() {
+        List<String> keys = new ArrayList<>();
+        for (org.json.JSONObject m : DailyMoods.load(this)) {
+            org.json.JSONArray ts = m.optJSONArray("titles");
+            for (int i = 0; ts != null && i < ts.length(); i++) keys.add(ts.optJSONObject(i).optString("key"));
+        }
+        keys.addAll(FreshPicks.load(this).keySet());
+        if (keys.isEmpty()) return null;
+        android.content.SharedPreferences p = getSharedPreferences("appearance", MODE_PRIVATE);
+        int at = Math.floorMod(p.getInt("wall_at", -1) + 1, keys.size());
+        p.edit().putInt("wall_at", at).apply();
+        return keys.get(at);
+    }
+
+    @Override
     public void onPanelClosed() {
         findViewById(R.id.btnSettings).requestFocus();
     }
@@ -2916,15 +3121,76 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     }
 
     @Override
+    public boolean onMatchCardUp() {
+        if (!pickShown()) return false;
+        tonightPick.requestFocus();
+        return true;
+    }
+
+    @Override
+    public void onMatchCardLeft() {
+        if (discoverPage != null) discoverPage.show();
+    }
+
+    @Override
+    public void onPickLeft() {
+        if (discoverPage != null) discoverPage.show();
+    }
+
+    @Override
     public void onMatchCardRight() {
         if (nowPlayingCard != null && nowPlayingCard.getVisibility() == View.VISIBLE) nowPlayingCard.requestFocus();
+        else if (continueRow != null && continueRow.getVisibility() == View.VISIBLE) continueRow.focusFirst();
     }
 
     /** The match card takes the tagline's place on the left while it shows. */
     @Override
     public void onMatchCardShown(boolean shown) {
+        updateHeroVisibility();
+        placeTonightPick();
+    }
+
+    /** The tagline over the dock makes way for the match card and for Tonight's pick. */
+    private void updateHeroVisibility() {
+        boolean match = matchCard != null && matchCard.getVisibility() == View.VISIBLE;
         hero.animate().cancel();
-        hero.setVisibility(shown ? View.INVISIBLE : View.VISIBLE);
+        hero.setVisibility(match || pickShown() ? View.INVISIBLE : View.VISIBLE);
+    }
+
+    private boolean pickShown() {
+        // Visibility, not alpha: it fades while the match card is open and must still count as there.
+        return tonightPick != null && tonightPick.getVisibility() == View.VISIBLE && !gridOpen;
+    }
+
+    /** Tonight's pick sits where the tagline was, lifted above the match card while one shows. */
+    private void placeTonightPick() {
+        if (tonightPick == null) return;
+        boolean match = matchCard != null && matchCard.getVisibility() == View.VISIBLE;
+        // The collapsed card's height: while it is open (selected) the pick keeps its place.
+        if (match && !matchCard.hasFocus() && matchCard.getHeight() > 0) matchCompactHeight = matchCard.getHeight();
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) tonightPick.getLayoutParams();
+        int bottom = Math.round(190 * density) + (match ? matchCompactHeight + Math.round(12 * density) : 0);
+        if (lp.bottomMargin != bottom) {
+            lp.bottomMargin = bottom;
+            tonightPick.setLayoutParams(lp);
+        }
+        updateHeroVisibility();
+    }
+
+    @Override
+    public void onPickScene(String key) {
+        onDeckBackdrop(key, 0, key != null);
+    }
+
+    @Override
+    public void onPickDown() {
+        if (matchCard != null && matchCard.getVisibility() == View.VISIBLE) matchCard.requestFocus();
+        else focusTile(Math.max(0, Math.min(lastFocused % COLUMNS, adapter.dockFilled() - 1)));
+    }
+
+    @Override
+    public void onPickUp() {
+        firstTopButton().requestFocus();
     }
 
     /** Previews only (now_playing_preview): the card with a sample track, its art from the mood deck's scenes. */
@@ -2959,7 +3225,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
     }
 
     @Override
-    public void onDeckBackdrop(String key, int moodColor) {
+    public void onDeckBackdrop(String key, int moodColor, boolean colour) {
+        colour = colour || colourMode;
         if (deckBackdrop == null) return;
         deckBackdrop.animate().cancel();
         if (key == null) {
@@ -2969,13 +3236,15 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             }).start();
             return;
         }
+        key = colour ? "scene:" + key : key;   // the same title in colour is another picture
         if (key.equals(deckBackdropKey)) {
             deckBackdrop.animate().alpha(1f).setDuration(300).start();
             return;
         }
         deckBackdropKey = key;
+        String file = key.startsWith("scene:") ? key.substring(6) : key;
         Bitmap scene = null;
-        try (java.io.InputStream in = FreshPicks.open(this, "backdrops", key)) {
+        try (java.io.InputStream in = FreshPicks.open(this, colour ? "scenes" : "backdrops", file)) {
             BitmapFactory.Options o = new BitmapFactory.Options();
             o.inPreferredConfig = Bitmap.Config.RGB_565;
             scene = BitmapFactory.decodeStream(in, null, o);
@@ -2987,10 +3256,21 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             deckBackdrop.animate().alpha(1f).setDuration(reducedMotion ? 0 : 400).start();
             return;
         }
-        deckBackdrop.animate().alpha(0.15f).setDuration(180).withEndAction(() -> {
+        // A true crossfade from the old scene to the new one: dipping the view's alpha showed the wallpaper for a moment.
+        android.graphics.drawable.Drawable old = deckBackdrop.getDrawable();
+        if (old instanceof android.graphics.drawable.TransitionDrawable) {
+            old = ((android.graphics.drawable.TransitionDrawable) old).getDrawable(1);   // never nest fades
+        }
+        deckBackdrop.setAlpha(1f);
+        if (old == null || next == null) {
             deckBackdrop.setImageBitmap(next);
-            deckBackdrop.animate().alpha(1f).setDuration(320).start();
-        }).start();
+            return;
+        }
+        android.graphics.drawable.TransitionDrawable fade = new android.graphics.drawable.TransitionDrawable(
+                new android.graphics.drawable.Drawable[]{old, new android.graphics.drawable.BitmapDrawable(getResources(), next)});
+        fade.setCrossFadeEnabled(true);
+        deckBackdrop.setImageDrawable(fade);
+        fade.startTransition(320);
     }
 
     private void updateSleepLine() {
@@ -3033,6 +3313,11 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
      * screen (onResume and the minute tick) and at most every 30 minutes. A failed request tries again in 5.
      */
     private void fetchWeather() {
+        if (clockPanel != null) clockPanel.showDate();
+        if (clockPanel != null && !weatherLat.isEmpty()) {
+            fetchRichWeather();
+            return;
+        }
         if (weather == null) return;
         long now = SystemClock.elapsedRealtime();
         if (weatherAskedAt != 0 && now - weatherAskedAt < WEATHER_EVERY_MS) return;
@@ -3066,6 +3351,50 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         }, "weather").start();
     }
 
+    /** rich_clock: the forecast and the air quality for ClockPanel, on the same 30-minute rule as the plain line. */
+    private void fetchRichWeather() {
+        long now = SystemClock.elapsedRealtime();
+        if (weatherAskedAt != 0 && now - weatherAskedAt < WEATHER_EVERY_MS) return;
+        weatherAskedAt = now;
+        String at = "latitude=" + Uri.encode(weatherLat) + "&longitude=" + Uri.encode(weatherLon) + "&timezone=auto";
+        String forecastUrl = "https://api.open-meteo.com/v1/forecast?" + at
+                + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code"
+                + "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset&forecast_days=2";
+        String airUrl = "https://air-quality-api.open-meteo.com/v1/air-quality?" + at + "&current=us_aqi";
+        new Thread(() -> {
+            try {
+                JSONObject forecast = new JSONObject(httpGet(forecastUrl));
+                JSONObject air = null;
+                try {
+                    air = new JSONObject(httpGet(airUrl));
+                } catch (Exception ignored) {
+                    // the weather still shows without the air
+                }
+                JSONObject airNow = air;
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && clockPanel != null) clockPanel.fill(forecast, airNow);
+                });
+            } catch (Exception e) {
+                weatherAskedAt = SystemClock.elapsedRealtime() - WEATHER_EVERY_MS + 5 * 60_000L;
+            }
+        }, "weather").start();
+    }
+
+    private static String httpGet(String url) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setConnectTimeout(8000);
+            c.setReadTimeout(8000);
+            StringBuilder body = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), StandardCharsets.UTF_8))) {
+                for (String line; (line = r.readLine()) != null; ) body.append(line);
+            }
+            return body.toString();
+        } finally {
+            c.disconnect();
+        }
+    }
+
     /** WMO weather code to one of the outline icons. */
     private static int weatherIcon(int code) {
         if (code == 0) return R.drawable.ic_wx_clear;
@@ -3095,7 +3424,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         if (fadedToWallpaper || openPopup != null || cardPrompt != null || reordering) return;
         fadedToWallpaper = true;
         ambientAlphaBeforeFade = ambient.getAlpha();
-        for (View v : new View[]{findViewById(R.id.content), ambient}) {
+        for (View v : new View[]{findViewById(R.id.content), ambient, clockPanel}) {
+            if (v == null) continue;
             v.animate().cancel();
             v.animate().alpha(0f).setDuration(reducedMotion ? Motion.REDUCED_MS : 900).start();
         }
@@ -3107,6 +3437,10 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
         View content = findViewById(R.id.content);
         content.animate().cancel();
         ambient.animate().cancel();
+        if (clockPanel != null) {
+            clockPanel.animate().cancel();
+            clockPanel.animate().alpha(gridOpen ? 0f : 1f).setDuration(animate && !reducedMotion ? 260 : 0).start();
+        }
         if (animate && !reducedMotion) {
             content.animate().alpha(1f).setDuration(260).start();
             ambient.animate().alpha(ambientAlphaBeforeFade).setDuration(260).start();
