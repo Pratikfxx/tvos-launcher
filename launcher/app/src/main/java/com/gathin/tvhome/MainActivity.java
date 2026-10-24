@@ -3087,7 +3087,8 @@ public class MainActivity extends Activity implements MoodDeck.Host, NowPlayingC
             o.inMutable = true;
             Bitmap scene = BitmapFactory.decodeStream(in, null, o);
             if (scene != null) {
-                new android.graphics.Canvas(scene).drawColor(0x73000000);
+                // A light dim only: Home's own shade (dark at the top and bottom) already keeps the text readable.
+                new android.graphics.Canvas(scene).drawColor(0x26000000);
                 wallpaperPlayer.showOverride(scene);
             }
         } catch (Exception ignored) {
